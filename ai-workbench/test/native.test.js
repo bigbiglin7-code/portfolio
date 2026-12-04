@@ -12,7 +12,7 @@ import { pickPermission, normalizeCwd } from '../server/adapters/acp.js';
 import { buildArgs, remoteArgs } from '../server/adapters/claude-code.js';
 import { listDshSessions, readDshSession } from '../server/history/dsh-files.js';
 import { listClaudeSessions, readClaudeSession, projectDir } from '../server/history/claude-files.js';
-import { extractText, toJid } from '../server/whatsapp.js';
+import { extractText, toJid, WhatsAppLink, proxyUrl } from '../server/whatsapp.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-native-'));
 const FAKE_ACP = path.join(tmp, 'fake-acp.mjs');
@@ -330,4 +330,23 @@ test('「在 Claude App 里接着聊」：只有 Claude Code 类型有，参数�
   await assert.rejects(api('POST', `/api/agents/${off.id}/remote`, { sessionId: 'abc' }), process.platform === 'win32' ? /关掉/ : /Windows/);
   await api('DELETE', `/api/agents/${cc.id}`);
   await api('DELETE', `/api/agents/${off.id}`);
+});
+
+test('WhatsApp：最近的聊天（选 Muse 的对话用）和代理设置', () => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'wa-'));
+  const wa = new WhatsAppLink(dir);
+  wa.state.me = '85200000000:5@s.whatsapp.net';
+  wa.noteChat('111@bot', { ts: 2000, preview: '你好，我是 Muse，有什么可以帮你' });
+  wa.noteChat('111@bot', { name: '超级无敌苏大爹', ts: 1000, preview: '旧的一条' });
+  wa.noteChat('222@s.whatsapp.net', { name: '朋友', ts: 3000, preview: 'hi' });
+  wa.noteChat('333@g.us', { name: '群', ts: 4000 });
+  wa.noteChat('85200000000@s.whatsapp.net', { ts: 5000, preview: '给自己' });
+  const list = wa.recentChats();
+  assert.deepEqual(list.map((c) => c.jid), ['222@s.whatsapp.net', '111@bot']);
+  assert.equal(list[1].name, '超级无敌苏大爹');
+  assert.equal(list[1].preview, '你好，我是 Muse，有什么可以帮你');
+  assert.equal(toJid('111@bot'), '111@bot');
+  assert.equal(proxyUrl({ HTTPS_PROXY: 'http://127.0.0.1:7897' }), 'http://127.0.0.1:7897');
+  assert.equal(proxyUrl({ WHATSAPP_PROXY: 'off', HTTPS_PROXY: 'http://x' }), null);
+  assert.equal(proxyUrl({}), null);
 });

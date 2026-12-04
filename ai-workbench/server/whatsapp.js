@@ -3,13 +3,15 @@
 // 注意：这是非官方方式（Baileys 库），违反 WhatsApp 的自动化条款，有封号风险（用户已知悉并接受）。
 // 所以：只在你发消息时才发，一次一条；不群发、不自动回复别人。
 //
-// 登录信息存在 data/whatsapp/auth；只记录被设成 agent 的那几个聊天（data/whatsapp/messages.jsonl）。
+// 登录信息存在 data/whatsapp/auth；只记录被设成 agent 的那几个聊天的内容（data/whatsapp/messages.jsonl）。
+// 另外 data/whatsapp/chats.json 记最近有消息往来的聊天（名字 + 前 40 个字），只用来在设置里选 Muse 的对话。
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
 
 const MAX_LOG = 2000;
+const MAX_CHATS = 200;
 
 export function toJid(to) {
   const s = String(to ?? '').trim();
@@ -85,8 +87,10 @@ function fileLogger(file, bindings = {}) {
     const rec = { t: new Date().toISOString(), level, ...bindings, ...(typeof obj === 'object' ? obj : { msg: obj }), ...(msg ? { msg } : {}) };
     try { fs.appendFileSync(file, `${JSON.stringify(rec, (k, v) => (typeof v === 'bigint' ? String(v) : v)).slice(0, 4000)}\n`); } catch { /* 忽略 */ }
   };
-  const logger = { level: 'debug', child: (b) => fileLogger(file, { ...bindings, ...b }) };
-  for (const l of LEVELS) logger[l] = l === 'trace' ? () => {} : write(l);
+  // WHATSAPP_DEBUG=trace 时连每条收发的外壳（xml 节点，内容是加密的）也记
+  const trace = process.env.WHATSAPP_DEBUG === 'trace';
+  const logger = { level: trace ? 'trace' : 'debug', child: (b) => fileLogger(file, { ...bindings, ...b }) };
+  for (const l of LEVELS) logger[l] = l === 'trace' && !trace ? () => {} : write(l);
   return logger;
 }
 
@@ -105,8 +109,51 @@ export class WhatsAppLink extends EventEmitter {
     this.state = { status: 'off' };
     this.watched = new Set();
     this.aliases = new Map(); // 别名 jid（新版 WhatsApp 的 @lid）-> 号码 jid
+    this.chatsFile = path.join(this.dir, 'chats.json');
+    this.chats = this.#loadChats(); // 最近有消息往来的聊天（只记名字和一句预览），用来在设置里选 Muse 的对话
     this.sock = null;
     this.stopped = false;
+  }
+
+  #loadChats() {
+    try {
+      const list = JSON.parse(fs.readFileSync(this.chatsFile, 'utf8'));
+      return new Map(list.map((c) => [c.jid, c]));
+    } catch { return new Map(); }
+  }
+
+  #saveChatsSoon() {
+    if (this.chatsTimer) return;
+    this.chatsTimer = setTimeout(() => {
+      this.chatsTimer = null;
+      try {
+        fs.mkdirSync(this.dir, { recursive: true });
+        fs.writeFileSync(this.chatsFile, JSON.stringify(this.recentChats(MAX_CHATS)));
+      } catch { /* 下次再存 */ }
+    }, 1000);
+    this.chatsTimer.unref?.();
+  }
+
+  // 记下一个聊天：名字（对方的昵称 / 认证名）、最后一条的时间和前几个字
+  noteChat(jid, { name, ts, preview } = {}) {
+    if (!jid || /@(g\.us|broadcast|newsletter)$/.test(jid) || jid === 'status@broadcast') return;
+    const prev = this.chats.get(jid) ?? { jid };
+    const next = { ...prev };
+    if (name) next.name = String(name).slice(0, 60);
+    if (ts && ts >= (prev.ts ?? 0)) {
+      next.ts = ts;
+      if (preview) next.preview = String(preview).replace(/\s+/g, ' ').slice(0, 40);
+    }
+    this.chats.set(jid, next);
+    this.#saveChatsSoon();
+  }
+
+  recentChats(limit = 30) {
+    const me = String(this.state.me ?? '').split(':')[0].split('@')[0];
+    return [...this.chats.values()]
+      .filter((c) => !me || !c.jid.startsWith(`${me}@`))
+      .sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0))
+      .slice(0, limit);
   }
 
   linked() {
@@ -195,17 +242,40 @@ export class WhatsAppLink extends EventEmitter {
       }
     });
     sock.ev.on('messages.upsert', ({ messages }) => { for (const m of messages ?? []) this.#onMessage(m); });
-    sock.ev.on('messaging-history.set', ({ messages }) => { for (const m of messages ?? []) this.#onMessage(m, true); });
+    sock.ev.on('messaging-history.set', ({ messages, chats, contacts }) => {
+      for (const c of [...(chats ?? []), ...(contacts ?? [])]) this.#noteContact(c);
+      for (const m of messages ?? []) this.#onMessage(m, true);
+    });
+    for (const ev of ['chats.upsert', 'chats.update', 'contacts.upsert', 'contacts.update']) {
+      sock.ev.on(ev, (list) => { for (const c of list ?? []) this.#noteContact(c); });
+    }
     return this.publicState();
   }
 
+  // 联系人 / 聊天的名字（只记已经出现在「最近的聊天」里的，或者带时间的聊天）
+  #noteContact(c) {
+    const jid = c?.id;
+    if (!jid) return;
+    const name = c.name || c.verifiedName || c.notify || c.verifiedBizName;
+    const ts = Number(c.conversationTimestamp?.low ?? c.conversationTimestamp ?? 0) * 1000 || undefined;
+    if (!this.chats.has(jid) && !ts) return;
+    this.noteChat(jid, { name, ts });
+  }
+
   #onMessage(m, fromHistory = false) {
+    const ts = Number(m.messageTimestamp?.low ?? m.messageTimestamp ?? 0) * 1000 || Date.now();
+    if (m.message) {
+      this.noteChat(m.key?.remoteJid, {
+        name: m.key?.fromMe ? undefined : (m.verifiedBizName || m.pushName),
+        ts,
+        preview: extractText(m.message),
+      });
+    }
     const chat = this.#chatOf(m.key);
     if (!chat || !m.message) return;
     const edit = editInfo(m.message);
     const text = edit ? edit.text : extractText(m.message);
     if (!text) return;
-    const ts = Number(m.messageTimestamp?.low ?? m.messageTimestamp ?? 0) * 1000 || Date.now();
     const rec = { chat, id: edit?.editOf ?? m.key.id, fromMe: !!m.key.fromMe, text, ts, edit: !!edit };
     this.#log(rec);
     if (!fromHistory) this.emit('message', rec);

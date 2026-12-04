@@ -140,6 +140,7 @@ export function createServer({ dataDir = DATA_DIR, whatsapp } = {}) {
   });
 
   route('GET', '/api/whatsapp', () => wa.publicState());
+  route('GET', '/api/whatsapp/chats', () => ({ chats: wa.recentChats() }));
   route('POST', '/api/whatsapp/connect', () => wa.connect());
   route('POST', '/api/whatsapp/logout', async () => { await wa.logout(); return wa.publicState(); });
 

@@ -786,6 +786,27 @@
   async function loadWhatsApp() {
     try { S.wa = await api('GET', '/api/whatsapp'); } catch (e) { S.wa = { status: 'error', error: e.message }; }
     renderWhatsApp();
+    loadWaChats();
+  }
+
+  // 最近有消息往来的聊天：认证账号（比如 Muse）不显示号码，从这里点选
+  async function loadWaChats() {
+    if (!S.wa?.linked) return;
+    try { S.waChats = (await api('GET', '/api/whatsapp/chats')).chats; } catch { S.waChats = []; }
+    renderWhatsApp();
+  }
+
+  async function useWaChat(agentId, jid) {
+    const a = agentById(agentId);
+    if (!a) return;
+    try {
+      const saved = await api('POST', '/api/agents', { ...a, config: { ...a.config, to: jid } });
+      S.agents = S.agents.map((x) => (x.id === saved.id ? saved : x));
+      renderWhatsApp();
+      toast(`已把「${a.name}」的对话设为这个聊天`);
+    } catch (e) {
+      toast(e.message, 5000);
+    }
   }
 
   function renderWhatsApp() {
@@ -804,8 +825,26 @@
     if (['off', 'logged-out', 'error'].includes(w.status)) btns.push(`<button class="btn primary" data-wa="connect">${w.linked ? '重新连接' : '开始关联（显示二维码）'}</button>`);
     if (w.linked || w.status === 'open') btns.push('<button class="btn danger" data-wa="logout">退出关联</button>');
     parts.push(`<div class="form-btns">${btns.join('')}</div>`);
-    parts.push('<p class="hint">关联后，到「Agent」里把 Muse 的号码填进「对方的 WhatsApp 号码」。</p>');
+    parts.push('<p class="hint">关联后，在下面「最近的聊天」里找到 Muse，点「设为…的对话」；也可以到「Agent」里直接填号码。</p>');
+    if (w.linked) {
+      const waAgents = S.agents.filter((a) => a.type === 'whatsapp');
+      const chats = S.waChats ?? [];
+      parts.push(`<h4 class="wa-chats-head">最近的聊天 <button class="btn small ghost" data-wa-refresh>刷新</button></h4>`);
+      parts.push(chats.length
+        ? `<ul class="wa-chats">${chats.map((c) => `
+            <li>
+              <div><b>${esc(c.name || '（没有名字）')}</b> <small>${esc(c.jid)}</small>
+                ${c.preview ? `<div class="hint">${esc(c.preview)}</div>` : ''}</div>
+              <div>${waAgents.map((a) => (a.config.to === c.jid
+                ? `<span class="hint">已是「${esc(a.name)}」的对话</span>`
+                : `<button class="btn small" data-wa-use="${esc(a.id)}" data-jid="${esc(c.jid)}">设为「${esc(a.name)}」的对话</button>`)).join(' ')}</div>
+            </li>`).join('')}</ul>`
+        : '<p class="hint">还没有。工作台连上以后，有新消息进出的聊天会出现在这里：在手机上给 Muse 发一条（或等它发来一条）再点「刷新」。</p>');
+    }
     box.innerHTML = parts.join('');
+    $$('[data-wa-use]', box).forEach((b) => { b.onclick = () => useWaChat(b.dataset.waUse, b.dataset.jid); });
+    const rf = $('[data-wa-refresh]', box);
+    if (rf) rf.onclick = loadWaChats;
   }
 
   async function whatsappAction(act) {

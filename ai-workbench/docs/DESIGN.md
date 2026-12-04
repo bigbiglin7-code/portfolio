@@ -87,7 +87,12 @@ v0.1 的接法（v0.2 改成下面「历史记录互通」里的方式）：
 4. **WhatsApp：关联设备已验证，给 Muse 收发还没测。**
    - 已验证：工作台扫码关联成了用户 WhatsApp 的「已关联设备」。踩过两个坑：① 国内直连 WhatsApp 不通，连接要走代理（默认用 `HTTPS_PROXY` / `HTTP_PROXY`，也可以用 `WHATSAPP_PROXY` 单独指定，填 `off` 不用代理）；② 组件自带的客户端版本号太旧时，手机扫码会提示「检查网络并重试」，所以每次连接前先经代理从 `web.whatsapp.com/sw.js` 读当前网页版的版本号。
    - 排查用：环境变量 `WHATSAPP_DEBUG=1` 会把组件的详细日志写进 `data/whatsapp/debug.log`（里面有消息的元数据，用完删掉）。
-   - 未验证：给 Muse 发消息、收回复。等用户给出 Muse 的号码，发之前先问用户。
+   - 已查清（2026-12-04，用户在手机上给 Muse 发了两条，工作台只看日志）：WhatsApp 里的 Muse 是官方机器人 `1807055946647697@bot`（显示名「Meta AI」，whatsmeow 里叫 MuseJID / hatch），没有手机号。它的回复是边写边改的一串消息（`<bot edit="first|inner|full|last">`，`<meta target_id>` 指向用户那条），用 `msmsg` 加密。现在用的 Baileys 7.0.1 直接丢弃 `msmsg`（日志 `ignored msmsg`），所以收不到 Muse 的回复；用户从手机发给 Muse 的消息，Baileys 也记错了聊天（记成用户自己的 @lid）。
+   - 收回复要做的：存下每条发给 Muse 的消息里的 `messageContextInfo.messageSecret`，按 whatsmeow 的 `decryptBotMessage` 解：base = HKDF-SHA256(secret, info="Bot Message")；key = HKDF-SHA256(base, info = 消息ID + 自己的 LID + 机器人 JID)；AAD = 消息ID + 0x00 + 机器人 JID；AES-256-GCM。
+   - 发消息要做的：发给 Muse 时，给机器人设备的那份明文要先套一层「WASA」加密（whatsmeow `encryptWASAMessage`），依赖手机分发给关联设备的「WASA 根密钥」。Baileys 不支持，要改它的加密流程。
+   - 未验证：从工作台给 Muse 发消息、收回复。
+   - 「最近的聊天」：设置 → WhatsApp 里列出最近有消息往来的聊天（名字 + 前 40 个字，存 `data/whatsapp/chats.json`），认证账号没有号码时可以点选。对 Muse 暂时没用（它的消息 Baileys 收不到）。
+   - `WHATSAPP_DEBUG=trace` 会连每条消息的外壳（xml 节点，内容是密文）也记下来。
 
 **v0.2 已实现**
 - [x] 「ACP」接入类型：dsh、agy 共用；会话选项、权限策略（默认只读：读文件、搜索放行，改文件、跑命令拒绝）、会话丢了自动新开
