@@ -43,6 +43,11 @@
 
 **模型和推理强度**：Claude、dsh、Antigravity 的设置里各有「模型」「推理强度」两个下拉框，选「默认」就按软件自己的设置。dsh 和 Antigravity 的可选项已经填好了（实测读到的）；软件更新后点「读取可选项」刷新，它会只读打开一个已有会话读出来，不发消息。用订阅登录时，选更强的模型、更高的推理强度消耗的是订阅额度。
 
+**Skill 和 MCP**：
+- Claude：`~/.claude/skills` 里的 skill 直接能用。MCP 看设置里的「允许它用的 MCP」，默认 `*` = Claude Code 里装的全部（`claude mcp list` 能看到）。工作台在后台调用它，不能弹窗问你，所以放行的 MCP 的所有工具都直接执行，包括 claude.ai Microsoft 365 这种能发邮件、改文档的；不想放行就把 `*` 换成想要的服务器名。
+- dsh、Antigravity：用它们自己装的 skill 和 MCP。权限默认「只读 + MCP 等其他工具」：改文件、删文件、跑命令仍然拒绝，其余（MCP 一般报成「其他」）同意。
+- Muse：走 WhatsApp，没有。
+
 **代理**：各家 API 的请求按环境变量 `HTTPS_PROXY` / `NO_PROXY` 走代理（需要 Node 24 以上）。在国内用 Claude API、Gemini API、Muse API 都要设代理；设好后重启工作台。
 
 想加别的（Kimi、ChatGPT、其他支持 ACP 的 agent、自己写的程序……）：设置页左下选模板 → 添加 → 保存。

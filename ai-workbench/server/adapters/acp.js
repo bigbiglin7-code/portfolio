@@ -11,6 +11,8 @@ import { withProjects } from '../history/agy-projects.js';
 
 // 只读：读文件、搜索、上网、思考都放行；改文件、跑命令一律拒绝（写操作以后走工作台审批卡片）
 const READ_KINDS = new Set(['read', 'search', 'fetch', 'think']);
+// 「只读 + MCP」档也一律拒绝的：改、删、挪文件，跑命令
+const DANGER_KINDS = new Set(['edit', 'delete', 'move', 'execute']);
 
 export default {
   type: 'acp',
@@ -35,6 +37,7 @@ export default {
       key: 'permissions', label: '它要做的操作', type: 'select', default: 'readonly',
       options: [
         { value: 'readonly', label: '只读：读文件、搜索可以，改文件、跑命令拒绝' },
+        { value: 'mcp', label: '只读 + MCP 等其他工具：改文件、删文件、跑命令仍然拒绝' },
         { value: 'all', label: '全部同意' },
         { value: 'none', label: '全部拒绝' },
       ],
@@ -259,6 +262,7 @@ export function pickPermission(policy, params) {
   const allow = opts.find((o) => o.kind === 'allow_once') ?? opts.find((o) => o.kind === 'allow_always');
   const reject = opts.find((o) => o.kind === 'reject_once') ?? opts.find((o) => o.kind === 'reject_always');
   const kind = params.toolCall?.kind ?? 'other';
-  const ok = policy === 'all' || (policy !== 'none' && READ_KINDS.has(kind));
+  // MCP 工具在 ACP 里一般报成 other（没有专门的种类），所以「只读 + MCP」= 除了危险的几类都同意
+  const ok = policy === 'all' || (policy !== 'none' && READ_KINDS.has(kind)) || (policy === 'mcp' && !DANGER_KINDS.has(kind));
   return (ok ? allow : reject)?.optionId ?? null;
 }

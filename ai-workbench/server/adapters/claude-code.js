@@ -24,11 +24,59 @@ export function remoteWindowOpen(sessionId) {
   return false;
 }
 
-const READONLY_ARGS = [
-  '--allowedTools', 'Read,Glob,Grep,WebSearch,WebFetch',
-  // 写文件以后统一走工作台审批，这里先禁止它自己改文件、跑命令
-  '--disallowedTools', 'Edit,Write,NotebookEdit,Bash',
-];
+const READONLY_ALLOW = ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
+// 写文件以后统一走工作台审批，这里先禁止它自己改文件、跑命令
+const READONLY_DENY = ['Edit', 'Write', 'NotebookEdit', 'Bash'];
+
+// MCP 服务器名 → 权限规则。-p 模式不能弹窗问，没放行的工具一律拒绝；
+// mcp__* 这种通配不认（实测），要按服务器放行：mcp__<名字>，名字里的空格、点等换成下划线
+export function mcpRule(name) {
+  return `mcp__${String(name).trim().replace(/[^A-Za-z0-9_-]/g, '_')}`;
+}
+
+// 权限参数：只读时只放行读、搜索、上网，再加上允许的 MCP 服务器
+function permissionArgs(config, mcpNames = []) {
+  const allow = config.tools !== 'default' ? [...READONLY_ALLOW] : [];
+  allow.push(...mcpNames.map(mcpRule));
+  const args = allow.length ? ['--allowedTools', allow.join(',')] : [];
+  if (config.tools !== 'default') args.push('--disallowedTools', READONLY_DENY.join(','));
+  return args;
+}
+
+// claude mcp list 的输出 → 服务器名（「名字: 地址或命令 - ✔ Connected」）
+export function parseMcpList(stdout) {
+  const names = [];
+  for (const line of String(stdout ?? '').split(/\r?\n/)) {
+    const i = line.indexOf(': ');
+    if (i <= 0 || !line.includes(' - ') || /^Checking /i.test(line)) continue;
+    names.push(line.slice(0, i).trim());
+  }
+  return [...new Set(names)];
+}
+
+// 「*」= Claude Code 里装的全部 MCP（claude mcp list 要连一遍各服务器，结果缓存 10 分钟）
+const mcpCache = new Map();
+async function listMcpServers(config) {
+  const command = config.command || 'claude';
+  const cwd = workDir(config);
+  const key = `${command}|${cwd}`;
+  const hit = mcpCache.get(key);
+  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.names;
+  let names = [];
+  try {
+    const { stdout } = await run(command, ['mcp', 'list'], { cwd, env: CLEAN_ENV, signal: AbortSignal.timeout(120000) });
+    names = parseMcpList(stdout);
+  } catch { /* 读不到就不放行 */ }
+  mcpCache.set(key, { at: Date.now(), names });
+  return names;
+}
+
+export async function resolveMcp(config, list = listMcpServers) {
+  const lines = (config.mcp ?? []).map((s) => String(s).trim()).filter(Boolean);
+  const names = lines.filter((s) => s !== '*');
+  if (lines.includes('*')) names.push(...await list(config));
+  return [...new Set(names)];
+}
 
 export default {
   type: 'claude-code',
@@ -54,6 +102,10 @@ export default {
       help: '点了会在电脑上开一个 Claude Code 窗口（claude --resume … --remote-control），窗口开着时会话出现在 Claude App 的 Code 标签。窗口开着期间工作台暂停往这个会话里发',
     },
     { key: 'rcName', label: 'Claude App 里显示的名字前缀', type: 'text', default: 'AI 工作台' },
+    {
+      key: 'mcp', label: '允许它用的 MCP（每行一个服务器名）', type: 'lines', default: ['*'],
+      help: '* = Claude Code 里装的全部（终端运行 claude mcp list 能看到名字，冒号前那段）。工作台在后台调用它，不能弹窗问你，所以写进来的 MCP 的所有工具都直接放行——包括能发邮件、改文档的（比如 claude.ai Microsoft 365）。不想放行的就不用 *，只写想要的',
+    },
     {
       key: 'model', label: '模型', type: 'choice',
       options: [
@@ -82,7 +134,7 @@ export default {
     if (sid && remoteWindowOpen(sid)) {
       throw new Error('这个会话正在电脑上的 Claude Code 窗口里打开着（Remote Control）。在 Claude App 或那个窗口里接着聊，或者关掉那个窗口再在工作台里发');
     }
-    const args = buildArgs(config, sid, session?.oneOff);
+    const args = buildArgs(config, sid, session?.oneOff, await resolveMcp(config));
     const prompt = sid ? String(messages.at(-1)?.content ?? '') : flatten(system, messages);
     const { stdout, stderr, code } = await run(config.command || 'claude', args, { cwd: session?.cwd || workDir(config), stdin: prompt, signal, env: CLEAN_ENV });
     const data = parseResult(stdout);
@@ -118,7 +170,7 @@ export default {
     if (config.remoteControl === 'off') throw new Error('这个 agent 的设置里关掉了「在 Claude App 里接着聊」');
     if (remoteWindowOpen(sessionId)) return { already: true };
     const name = remoteName(config, title);
-    const pid = await openWindow(config.command || 'claude', remoteArgs(config, sessionId, name), {
+    const pid = await openWindow(config.command || 'claude', remoteArgs(config, sessionId, name, await resolveMcp(config)), {
       cwd: cwd || workDir(config), env: CLEAN_ENV,
     });
     openWindows.set(sessionId, pid);
@@ -126,11 +178,11 @@ export default {
   },
 };
 
-export function buildArgs(config, sessionId, oneOff = false) {
+export function buildArgs(config, sessionId, oneOff = false, mcpNames = []) {
   const args = ['-p', '--output-format', 'json'];
   // 讨论里的一次性调用不存盘，免得 claude --resume 列表被讨论刷屏
   if (oneOff) args.push('--no-session-persistence');
-  if (config.tools !== 'default') args.push(...READONLY_ARGS);
+  args.push(...permissionArgs(config, mcpNames));
   if (config.model) args.push('--model', config.model);
   if (config.effort) args.push('--effort', config.effort);
   if (sessionId) args.push('--resume', sessionId);
@@ -139,9 +191,9 @@ export function buildArgs(config, sessionId, oneOff = false) {
 }
 
 // 交互窗口：权限和日常调用一致（只读时同样禁止改文件、跑命令，也不用浏览器——浏览器能填表、点按钮）
-export function remoteArgs(config, sessionId, name) {
-  const args = ['--resume', sessionId, '--remote-control', name];
-  if (config.tools !== 'default') args.push(...READONLY_ARGS, '--no-chrome');
+export function remoteArgs(config, sessionId, name, mcpNames = []) {
+  const args = ['--resume', sessionId, '--remote-control', name, ...permissionArgs(config, mcpNames)];
+  if (config.tools !== 'default') args.push('--no-chrome');
   if (config.model) args.push('--model', config.model);
   if (config.effort) args.push('--effort', config.effort);
   return args;

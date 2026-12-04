@@ -39,7 +39,7 @@ export const PRESETS = [
   {
     id: 'claude-code', label: 'Claude Code + Remote Control', name: 'Claude', color: '#d97757',
     description: '写作、推理、长文分析、代码。讨论时用它自己（你的 Claude 订阅），不需要 API Key', type: 'claude-code', discussVia: '_self',
-    config: { command: 'claude', tools: 'readonly', remoteControl: 'on', rcName: 'AI 工作台', timeoutSec: 600 },
+    config: { command: 'claude', tools: 'readonly', mcp: ['*'], remoteControl: 'on', rcName: 'AI 工作台', timeoutSec: 600 },
   },
   {
     id: 'dsh-acp', label: 'DeepSeek Harness（ACP）', name: 'dsh', color: '#4d6bfe',
@@ -48,18 +48,18 @@ export const PRESETS = [
       command: 'D:\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd',
       args: ['--profile', 'acp'],
       model: '["deepseek-account","deepseek-flash"]', choices: DSH_CHOICES,
-      permissions: 'readonly', historyFiles: 'dsh', timeoutSec: 900,
+      permissions: 'mcp', historyFiles: 'dsh', timeoutSec: 900,
     },
   },
   {
     id: 'agy-acp', label: 'Antigravity CLI（ACP）', name: 'Antigravity', color: '#1a73e8',
     description: '谷歌 Antigravity，擅长多模态和检索。先在终端运行 agy acp --login 登录。讨论时用它自己（你的 Antigravity 账号），不需要 Gemini API Key', type: 'acp', discussVia: '_self',
-    config: { command: 'agy', args: ['acp'], choices: AGY_CHOICES, permissions: 'readonly', historyFiles: 'acp', timeoutSec: 900 },
+    config: { command: 'agy', args: ['acp'], choices: AGY_CHOICES, permissions: 'mcp', historyFiles: 'acp', timeoutSec: 900 },
   },
   {
     id: 'agy-app', label: 'Antigravity App 的历史（ACP）', name: 'Antigravity App', color: '#1a73e8',
     description: '读写 Antigravity 桌面 App 的对话（agy acp --app-data-dir antigravity）。用之前先关掉 Antigravity App，两边同时写同一份数据可能冲突。讨论时用它自己：每一步的一次性会话存在命令行的数据里，App 里不会多出对话，只有结论写回 App 的对话', type: 'acp', discussVia: '_self',
-    config: { command: 'agy', args: ['acp', '--app-data-dir', 'antigravity'], choices: AGY_CHOICES, permissions: 'readonly', historyFiles: 'acp', timeoutSec: 900 },
+    config: { command: 'agy', args: ['acp', '--app-data-dir', 'antigravity'], choices: AGY_CHOICES, permissions: 'mcp', historyFiles: 'acp', timeoutSec: 900 },
   },
   {
     id: 'muse-whatsapp', label: 'Muse（WhatsApp）', name: 'Muse', color: '#0866ff',

@@ -9,7 +9,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { createServer } from '../server/index.js';
 import { pickPermission, normalizeCwd, withoutAppDataDir, pickChoices } from '../server/adapters/acp.js';
-import { buildArgs, remoteArgs } from '../server/adapters/claude-code.js';
+import { buildArgs, remoteArgs, mcpRule, parseMcpList, resolveMcp } from '../server/adapters/claude-code.js';
 import { listDshSessions, readDshSession } from '../server/history/dsh-files.js';
 import { listClaudeSessions, readClaudeSession, projectDir } from '../server/history/claude-files.js';
 import { extractText, toJid, WhatsAppLink, proxyUrl, MUSE_JID } from '../server/whatsapp.js';
@@ -177,6 +177,12 @@ test('ACP：只读权限会拒绝写文件', async () => {
   assert.equal(pickPermission('all', { toolCall: { kind: 'execute' }, options: [{ optionId: 'a', kind: 'allow_once' }] }), 'a');
   assert.equal(pickPermission('readonly', { toolCall: { kind: 'read' }, options: [{ optionId: 'a', kind: 'allow_once' }, { optionId: 'r', kind: 'reject_once' }] }), 'a');
   assert.equal(pickPermission('none', { toolCall: { kind: 'read' }, options: [{ optionId: 'a', kind: 'allow_once' }] }), null);
+  // 只读 + MCP：MCP 一般报成 other，同意；改、删、挪文件和跑命令照样拒绝
+  const ar = [{ optionId: 'a', kind: 'allow_once' }, { optionId: 'r', kind: 'reject_once' }];
+  assert.equal(pickPermission('mcp', { toolCall: { kind: 'other', title: 'wind-tools: search' }, options: ar }), 'a');
+  assert.equal(pickPermission('mcp', { toolCall: { kind: 'read' }, options: ar }), 'a');
+  for (const kind of ['edit', 'delete', 'move', 'execute']) assert.equal(pickPermission('mcp', { toolCall: { kind }, options: ar }), 'r', kind);
+  assert.equal(pickPermission('readonly', { toolCall: { kind: 'other' }, options: ar }), 'r', '只读档不放行 MCP');
 });
 
 test('ACP：agy 返回的 URL 形式路径转回普通路径', () => {
@@ -352,7 +358,7 @@ test('读 dsh 会话文件：标题、只取用户亲手发的话、多步回答
   ]);
 });
 
-test('读 Claude Code 会话文件；日常参数带 --resume，Remote Control 窗口的参数', () => {
+test('读 Claude Code 会话文件；日常参数带 --resume，Remote Control 窗口的参数', async () => {
   const prev = process.env.CLAUDE_CONFIG_DIR;
   process.env.CLAUDE_CONFIG_DIR = path.join(tmp, 'claudehome');
   try {
@@ -390,6 +396,17 @@ test('读 Claude Code 会话文件；日常参数带 --resume，Remote Control �
   assert.deepEqual(ra.slice(0, 4), ['--resume', 'sid-1', '--remote-control', '工作台：标题']);
   assert.ok(ra.includes('--disallowedTools') && ra.includes('--no-chrome'));
   assert.ok(!remoteArgs({ tools: 'default' }, 'x', 'n').includes('--disallowedTools'));
+  // MCP：按服务器放行（mcp__* 通配不认），名字里的空格和点换成下划线
+  assert.equal(mcpRule('claude.ai Microsoft 365'), 'mcp__claude_ai_Microsoft_365');
+  const ma = buildArgs({ tools: 'readonly' }, 's', false, ['wind-tools', 'claude.ai Google Drive']);
+  assert.equal(ma[ma.indexOf('--allowedTools') + 1], 'Read,Glob,Grep,WebSearch,WebFetch,mcp__wind-tools,mcp__claude_ai_Google_Drive');
+  const md = buildArgs({ tools: 'default' }, 's', false, ['wind-tools']);
+  assert.equal(md[md.indexOf('--allowedTools') + 1], 'mcp__wind-tools', '按自己的设置时也要放行 MCP（-p 不能弹窗问）');
+  assert.ok(!buildArgs({ tools: 'default' }, 's').includes('--allowedTools'));
+  assert.ok(remoteArgs({ tools: 'readonly' }, 's', 'n', ['wind-tools']).join(' ').includes('mcp__wind-tools'));
+  assert.deepEqual(parseMcpList('Checking MCP server health…\n\nclaude.ai Google Docs: https://x/mcp - ✔ Connected\nwind-tools: https://y/ (HTTP) - ✔ Connected\nbad line\n'), ['claude.ai Google Docs', 'wind-tools']);
+  assert.deepEqual(await resolveMcp({ mcp: ['*', 'extra'] }, async () => ['a', 'extra']), ['extra', 'a']);
+  assert.deepEqual(await resolveMcp({ mcp: [] }, async () => ['a']), []);
 });
 
 test('「在 Claude App 里接着聊」：只有 Claude Code 类型有，参数要校验', async () => {
