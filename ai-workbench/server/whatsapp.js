@@ -343,9 +343,23 @@ export class WhatsAppLink extends EventEmitter {
   }
 
   // 发一条，然后等对方说完：机器人发出最终稿就算完，其他人 quietMs 内没有新消息就算说完
-  async ask(to, text, { quietMs = 8000, signal } = {}) {
+  // 同一个聊天一次只问一条（比如讨论里的 Muse 和你手动发给 Muse 的同时进来），不然回复会串
+  #queues = new Map();
+  ask(to, text, opts = {}) {
     const jid = toJid(to);
-    if (!jid) throw new Error('没填 WhatsApp 号码');
+    if (!jid) return Promise.reject(new Error('没填 WhatsApp 号码'));
+    const prev = this.#queues.get(jid) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => {
+      if (opts.signal?.aborted) throw opts.signal.reason ?? new Error('已取消');
+      return this.#ask(jid, text, opts);
+    });
+    const tail = run.catch(() => {});
+    this.#queues.set(jid, tail);
+    tail.then(() => { if (this.#queues.get(jid) === tail) this.#queues.delete(jid); });
+    return run;
+  }
+
+  async #ask(jid, text, { quietMs = 8000, signal } = {}) {
     this.watch(jid);
     await this.#ready();
     const parts = new Map();

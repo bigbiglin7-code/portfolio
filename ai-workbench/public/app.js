@@ -698,7 +698,7 @@
         <label for="f-enabled">启用</label><input id="f-enabled" name="enabled" type="checkbox" ${a.enabled !== false ? 'checked' : ''}>
         <label for="f-discussOnly">只在讨论中用</label><input id="f-discussOnly" name="discussOnly" type="checkbox" ${a.discussOnly ? 'checked' : ''} title="勾上后不出现在发消息的勾选里，只给软件本体讨论时代答">
         <label for="f-discussVia">讨论时改用</label>
-        <div><select id="f-discussVia" name="discussVia"><option value="">（不改用）</option>${type?.native && a.type !== 'whatsapp' ? `<option value="_self" ${a.discussVia === '_self' ? 'selected' : ''}>用它自己（一次性会话，用它的登录 / 订阅）</option>` : ''}${viaOptions.map((x) => `<option value="${x.id}" ${x.id === a.discussVia ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select><small class="help">${esc(viaHelp)}</small></div>
+        <div><select id="f-discussVia" name="discussVia"><option value="">（不改用）</option>${type?.native ? `<option value="_self" ${a.discussVia === '_self' ? 'selected' : ''}>${a.type === 'whatsapp' ? '用它自己（每一步都真的发一条 WhatsApp）' : '用它自己（一次性会话，用它的登录 / 订阅）'}</option>` : ''}${viaOptions.map((x) => `<option value="${x.id}" ${x.id === a.discussVia ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select><small class="help">${esc(viaHelp)}</small></div>
         <label for="f-type">接入类型</label>
         <select id="f-type" name="type">${S.types.map((t) => `<option value="${t.type}" ${t.type === a.type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>
       </div>

@@ -272,7 +272,6 @@ export class Orchestrator {
   #viaFor(agent) {
     // 「用本体讨论」：直接调软件本体（用它自己的登录 / 订阅），每一步开一个一次性会话
     if (agent.discussVia === SELF_VIA) {
-      if (agent.type === 'whatsapp') throw httpError(400, `「${agent.name}」走 WhatsApp，讨论时每一步都会真的发消息，不能用本体讨论`);
       return agent;
     }
     if (agent.discussVia) {

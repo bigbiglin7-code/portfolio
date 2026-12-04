@@ -1,5 +1,6 @@
 // WhatsApp：工作台用你的 WhatsApp（已关联设备）给某个联系人（Muse）发消息、等回复。
-// 对话就留在你和 Muse 的 WhatsApp 聊天里。只发你写的那一条，不带系统提示和历史，尽量少发。
+// 对话就留在你和 Muse 的 WhatsApp 聊天里。平时只发你写的那一条，不带系统提示和历史，尽量少发；
+// 讨论里「用它自己」时，每一步连同角色要求一起发一条（都留在同一个 WhatsApp 聊天里）。
 import { TIMEOUT_FIELD } from './common.js';
 import { getWhatsApp, toJid } from '../whatsapp.js';
 
@@ -14,8 +15,10 @@ export default {
     { ...TIMEOUT_FIELD, default: 300 },
   ],
 
-  async chat({ config, messages, signal }) {
-    const text = String(messages.at(-1)?.content ?? '').trim();
+  async chat({ config, system, messages, signal, session }) {
+    let text = String(messages.at(-1)?.content ?? '').trim();
+    // 讨论里用它自己：每一步都真的发一条，角色和格式要求（系统提示）也得一起发过去
+    if (session?.oneOff && String(system ?? '').trim()) text = `${String(system).trim()}\n\n${text}`;
     const reply = await getWhatsApp().ask(config.to, text, {
       quietMs: (Number(config.quietSec) || 8) * 1000,
       signal,

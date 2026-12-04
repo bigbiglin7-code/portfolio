@@ -262,9 +262,16 @@ test('讨论「用它自己」：软件本体直接参加讨论，每一步一�
   const sid = (await conv(r.convId)).sessions[self.id].id;
   assert.notEqual(sid, critique.text.match(/ACP\[(fake-\d+)#/)[1], '结论写进对话自己的会话，不是讨论用的一次性会话');
 
-  // WhatsApp 不能用本体讨论（每一步都会真的发消息）
-  const wa = await api('POST', '/api/agents', { name: '本体WA', type: 'whatsapp', discussVia: '_self', config: { to: '1' } });
-  await assert.rejects(api('POST', '/api/discussions', { task: 't', hostId: host.id, participantIds: [wa.id] }), /WhatsApp/);
+  // WhatsApp 也能用本体讨论：每一步真的发一条，角色要求跟着一起发
+  const wa = await api('POST', '/api/agents', { name: '本体WA', type: 'whatsapp', discussVia: '_self', config: { to: 'wa-self' } });
+  const rw = await api('POST', '/api/discussions', { task: '挑一本书', hostId: host.id, participantIds: [wa.id], maxRounds: 1, writeBack: false });
+  const dw = await waitFor(async () => { const it = (await conv(rw.convId)).items.find((i) => i.id === rw.itemId); return it.status !== 'running' && it; });
+  assert.equal(dw.status, 'done', dw.error);
+  const waSent = fakeWa.sent.filter((x) => x.to === 'wa-self');
+  assert.equal(waSent.length, 1, '一轮只发一条');
+  assert.match(waSent[0].text, /挑一本书/);
+  assert.ok(waSent[0].text.length > 200, '带上了角色和格式要求');
+  fakeWa.sent.length = 0;
   // 讨论改用的 API 没填 Key：开始前就说清楚，不要跑到一半报 fetch failed
   const noKey = await api('POST', '/api/agents', { name: '没Key的API', type: 'openai', discussOnly: true, config: { baseUrl: 'https://api.example.com/v1', model: 'x' } });
   const wa2 = await api('POST', '/api/agents', { name: '走API的WA', type: 'whatsapp', discussVia: noKey.id, config: { to: '1' } });

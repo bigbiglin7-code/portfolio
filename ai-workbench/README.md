@@ -7,7 +7,7 @@
 - **讨论（主持模式）**：一个主持人出方案，其他人提意见，最多 N 轮；全员同意或到轮数上限就停，最后列出仍有分歧的点。可以随时插话、停止
 - 并排对比的结果可以一键「让他们讨论一下」，已有回答直接当第 0 轮，不浪费
 - **接软件本体，历史互通**：Claude Code、DeepSeek Harness（dsh）、Antigravity 通过它们自己的程序对话，对话留在各自的历史里；侧栏「各 agent 的历史」能看到它们的旧会话，点「接着聊」就在工作台里续
-- **讨论用你自己的订阅**：Claude、dsh、Antigravity 讨论时直接用软件本体（一次性会话），Muse 走 API；结束后可以只把「任务 + 最终方案」发回给每个软件本体，让它们记住结论
+- **讨论用你自己的订阅**：Claude、dsh、Antigravity 讨论时直接用软件本体（一次性会话），Muse 走你的 WhatsApp；结束后可以只把「任务 + 最终方案」发回给每个软件本体，让它们记住结论
 - 设置页里点几下就能增删 agent，不用改代码
 - 每条回复显示花费（填了单价的才算钱，没填显示 token 数）
 - 手机通过 Tailscale 在任何地方都能用
@@ -37,9 +37,9 @@
 | dsh | DeepSeek Harness 的 ACP 模式（`dsh.cmd --profile acp`） | 装好 DeepSeek Harness 桌面版并登录。预设的命令路径是 `D:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`，装在别处就改一下 |
 | Antigravity | Antigravity CLI 的 ACP 模式（`agy acp`） | 装好 Antigravity CLI（`agy`），在终端里运行一次 `agy acp --login` 用谷歌账号登录 |
 | Muse | 你自己的 WhatsApp（工作台当「已关联设备」，通过 `tools/wa-bridge` 小程序连接） | 先编译一次桥接程序（见下面「WhatsApp 桥接程序」），再到 设置 → **WhatsApp** → 用手机 WhatsApp 扫码。Muse 的对象已经填好 `muse` |
-| Claude API / DeepSeek API / Gemini API / Muse API | 各家 API（讨论用） | 要用哪个就申请哪个的 API Key 填进去（默认只有 Muse 讨论时要用 Muse API；其余三个用本体讨论，不需要）；点「拉取模型列表」选最新的模型 |
+| Claude API / DeepSeek API / Gemini API / Muse API | 各家 API（讨论用） | 要用哪个就申请哪个的 API Key 填进去（默认都用本体讨论，不需要；只有改成走 API 的才要）；点「拉取模型列表」选最新的模型 |
 
-每个都可以点 **测试连接** 确认能用。每个软件本体 agent 的设置里有「讨论时用」，指向它讨论时换用的 API agent，或者选「用它自己」：直接用软件本体（它自己的登录 / 订阅），每一步开一个一次性会话。**Claude、dsh、Antigravity 默认都用它自己**，讨论不需要它们的 API Key（Claude 的一次性会话不存盘，不会刷屏 `claude --resume`）。只有 Muse 讨论时要走 Muse API。
+每个都可以点 **测试连接** 确认能用。每个软件本体 agent 的设置里有「讨论时用」，指向它讨论时换用的 API agent，或者选「用它自己」：直接用软件本体（它自己的登录 / 订阅），每一步开一个一次性会话。**Claude、dsh、Antigravity 默认都用它自己**，讨论不需要它们的 API Key（Claude 的一次性会话不存盘，不会刷屏 `claude --resume`）。Muse 讨论时也走 WhatsApp：每一步（连同角色和格式要求）都会真的在你和 Muse 的聊天里发一条，Muse 也会记得这些内容；不想这样就在 Muse 的设置里改成走 Muse API，或者讨论时不选它。
 
 **模型和推理强度**：Claude、dsh、Antigravity 的设置里各有「模型」「推理强度」两个下拉框，选「默认」就按软件自己的设置。dsh 和 Antigravity 的可选项已经填好了（实测读到的）；软件更新后点「读取可选项」刷新，它会只读打开一个已有会话读出来，不发消息。用订阅登录时，选更强的模型、更高的推理强度消耗的是订阅额度。
 

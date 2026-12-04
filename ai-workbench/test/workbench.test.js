@@ -64,11 +64,11 @@ test('首次启动：4 个软件本体 + 4 个讨论用 API，Key 不外泄', as
   assert.equal(byId.dsh.type, 'acp');
   assert.equal(byId.antigravity.type, 'acp');
   assert.equal(byId.muse.type, 'whatsapp');
-  // Claude / dsh / Antigravity 讨论时用它自己（用户自己的登录 / 订阅）；Muse 走 WhatsApp 不行，改用的 API agent 存在，且不出现在发消息的勾选里
-  for (const id of ['claude', 'dsh', 'antigravity']) assert.equal(byId[id].discussVia, '_self', id);
-  for (const id of ['muse']) {
-    const via = byId[byId[id].discussVia];
-    assert.ok(via, `${id} 的讨论代答 ${byId[id].discussVia}`);
+  // 四个软件本体讨论时都用它自己（用户自己的登录 / 订阅；Muse 走 WhatsApp）；讨论用的 API agent 还在，且不出现在发消息的勾选里
+  for (const id of ['claude', 'dsh', 'antigravity', 'muse']) assert.equal(byId[id].discussVia, '_self', id);
+  for (const id of ['claude-api', 'deepseek-api', 'gemini-api', 'muse-api']) {
+    const via = byId[id];
+    assert.ok(via, id);
     assert.equal(via.discussOnly, true);
     assert.equal(via.native, false);
   }
