@@ -16,12 +16,12 @@ export const PRESETS = [
   // ---------- 软件本体（日常通道） ----------
   {
     id: 'claude-code', label: 'Claude Code + Remote Control', name: 'Claude', color: '#d97757',
-    description: '写作、推理、长文分析、代码', type: 'claude-code', discussVia: 'claude-api',
+    description: '写作、推理、长文分析、代码。讨论时用它自己（你的 Claude 订阅），不需要 API Key', type: 'claude-code', discussVia: '_self',
     config: { command: 'claude', tools: 'readonly', remoteControl: 'on', rcName: 'AI 工作台', timeoutSec: 600 },
   },
   {
     id: 'dsh-acp', label: 'DeepSeek Harness（ACP）', name: 'dsh', color: '#4d6bfe',
-    description: 'DeepSeek Harness 本体：带工具、技能库和长期记忆。用桌面版登录的账号，不需要 API Key。注意：工作台新开的会话桌面版侧栏不显示（桌面版只列它自己建的），但桌面版建的会话工作台能接着聊', type: 'acp', discussVia: 'deepseek-api',
+    description: 'DeepSeek Harness 本体：带工具、技能库和长期记忆。用桌面版登录的账号，不需要 API Key。注意：工作台新开的会话桌面版侧栏不显示（桌面版只列它自己建的），但桌面版建的会话工作台能接着聊。讨论时也用它自己', type: 'acp', discussVia: '_self',
     config: {
       command: 'D:\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd',
       args: ['--profile', 'acp'],

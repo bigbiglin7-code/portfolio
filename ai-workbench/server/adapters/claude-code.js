@@ -64,7 +64,7 @@ export default {
     if (sid && remoteWindowOpen(sid)) {
       throw new Error('这个会话正在电脑上的 Claude Code 窗口里打开着（Remote Control）。在 Claude App 或那个窗口里接着聊，或者关掉那个窗口再在工作台里发');
     }
-    const args = buildArgs(config, sid);
+    const args = buildArgs(config, sid, session?.oneOff);
     const prompt = sid ? String(messages.at(-1)?.content ?? '') : flatten(system, messages);
     const { stdout, stderr, code } = await run(config.command || 'claude', args, { cwd: session?.cwd || workDir(config), stdin: prompt, signal, env: CLEAN_ENV });
     const data = parseResult(stdout);
@@ -108,8 +108,10 @@ export default {
   },
 };
 
-export function buildArgs(config, sessionId) {
+export function buildArgs(config, sessionId, oneOff = false) {
   const args = ['-p', '--output-format', 'json'];
+  // 讨论里的一次性调用不存盘，免得 claude --resume 列表被讨论刷屏
+  if (oneOff) args.push('--no-session-persistence');
   if (config.tools !== 'default') args.push(...READONLY_ARGS);
   if (config.model) args.push('--model', config.model);
   if (sessionId) args.push('--resume', sessionId);

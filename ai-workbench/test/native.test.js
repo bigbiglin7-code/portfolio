@@ -342,6 +342,8 @@ test('读 Claude Code 会话文件；日常参数带 --resume，Remote Control �
   const args = buildArgs({ tools: 'readonly', remoteControl: 'on', rcName: '工作台' }, 'sid-1');
   assert.deepEqual(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 2), ['--resume', 'sid-1']);
   assert.ok(!args.includes('--remote-control'));
+  assert.ok(!args.includes('--no-session-persistence'), '日常对话要存盘，才能 --resume');
+  assert.ok(buildArgs({ tools: 'readonly' }, undefined, true).includes('--no-session-persistence'), '讨论的一次性调用不存盘');
   const ra = remoteArgs({ tools: 'readonly' }, 'sid-1', '工作台：标题');
   assert.deepEqual(ra.slice(0, 4), ['--resume', 'sid-1', '--remote-control', '工作台：标题']);
   assert.ok(ra.includes('--disallowedTools') && ra.includes('--no-chrome'));

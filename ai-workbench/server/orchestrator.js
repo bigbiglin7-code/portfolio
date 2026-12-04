@@ -338,7 +338,9 @@ export class Orchestrator {
       d.steps.push(s);
       touch();
       try {
-        const r = await this.call(runner, system, [{ role: 'user', content: prompt }], signal);
+        // 本体自己参加讨论：每一步一次性会话（Claude Code 还不存盘）
+        const oneOff = runner === agent && this.#isNative(agent) ? { oneOff: true } : undefined;
+        const r = await this.call(runner, system, [{ role: 'user', content: prompt }], signal, oneOff);
         Object.assign(s, { status: 'done', text: r.text, usage: r.usage, costUsd: r.costUsd, ms: r.ms });
         if (Number.isFinite(r.costUsd)) d.costUsd = (d.costUsd ?? 0) + r.costUsd;
         if (s.kind === 'critique') s.verdict = P.parseVerdict(r.text);
