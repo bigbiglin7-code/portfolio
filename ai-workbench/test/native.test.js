@@ -415,3 +415,22 @@ test('ACP 报错：带上具体原因；dsh 桌面版占着会话时说人话', 
   assert.equal(acpErrorText({ code: -32603, message: 'Internal error', data: { details: 'disk full' } }), 'Internal error：disk full');
   assert.equal(acpErrorText({ code: -32602, message: 'Invalid params' }), 'Invalid params');
 });
+
+test('Antigravity App 的对话按项目分组；子 agent 对话不单独列', async () => {
+  const { withProjects, appDataDirFromArgs } = await import('../server/history/agy-projects.js');
+  const { DatabaseSync } = await import('node:sqlite');
+  const g = fs.mkdtempSync(path.join(tmp, 'gemini-'));
+  fs.mkdirSync(path.join(g, 'config', 'projects'), { recursive: true });
+  fs.writeFileSync(path.join(g, 'config', 'projects', 'p1.json'), JSON.stringify({ id: 'p1', name: '个人', projectResources: {} }));
+  fs.mkdirSync(path.join(g, 'antigravity'));
+  const db = new DatabaseSync(path.join(g, 'antigravity', 'conversation_summaries.db'));
+  db.exec("create table conversation_summaries (conversation_id text, project_id text, parent_conversation_id text)");
+  db.exec("insert into conversation_summaries values ('a','p1',''),('b','default-cli-project',''),('c','p1','a'),('d','','')");
+  db.close();
+  assert.equal(appDataDirFromArgs(['acp', '--app-data-dir', 'antigravity'], g), path.join(g, 'antigravity'));
+  assert.equal(appDataDirFromArgs(['acp'], g), null);
+  const list = await withProjects([{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }, { id: 'x' }], ['acp', '--app-data-dir', 'antigravity'], g);
+  assert.deepEqual(list.map((s) => [s.id, s.project]), [['a', '个人'], ['b', '命令行 / 工作台建的（CLI Project）'], ['d', '不在项目里'], ['x', undefined]]);
+  // 不是 App 的数据目录：原样返回
+  assert.deepEqual(await withProjects([{ id: 'a' }], ['acp'], g), [{ id: 'a' }]);
+});

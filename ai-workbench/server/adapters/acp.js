@@ -7,6 +7,7 @@ import { withAcp } from '../acp-client.js';
 import { flatten } from './cli.js';
 import { TIMEOUT_FIELD } from './common.js';
 import { dshHome, listDshSessions, readDshSession } from '../history/dsh-files.js';
+import { withProjects } from '../history/agy-projects.js';
 
 // 只读：读文件、搜索、上网、思考都放行；改文件、跑命令一律拒绝（写操作以后走工作台审批卡片）
 const READ_KINDS = new Set(['read', 'search', 'fetch', 'think']);
@@ -112,7 +113,7 @@ export default {
     });
     if (!listed) return fromFiles ?? [];
     const byId = new Map((fromFiles ?? []).map((s) => [s.id, s]));
-    return listed.map((s) => {
+    const sessions = listed.map((s) => {
       const f = byId.get(s.sessionId) ?? byId.get(`session-${s.sessionId}`);
       return {
         id: s.sessionId,
@@ -121,6 +122,8 @@ export default {
         updatedAt: Date.parse(s.updatedAt) || f?.updatedAt || null,
       };
     }).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    // Antigravity App 的数据：标上每个对话属于哪个项目
+    return withProjects(sessions, config.args ?? []);
   },
 
   // 原生会话内容（只读预览）

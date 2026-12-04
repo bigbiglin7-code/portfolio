@@ -77,7 +77,9 @@ v0.1 的接法（v0.2 改成下面「历史记录互通」里的方式）：
    - 已验证：`session/new` → `session/list`（`agy` 命令行自己的列表里也看得到）→ `session/resume` 续聊 → `session/load` 读出完整历史。agy 1.5.23 装在 `D:\agy`。
    - App 旧对话：agy 没有导入命令，但 `agy acp --app-data-dir antigravity` 可以直接读写 App 的数据目录（`~/.gemini/antigravity`）。实测在 App 关闭时列出了 App 里的 32 个对话，并读出了内容。读的时候 agy 会在 App 目录里写一些缓存和日志（测试前已备份到 `D:\backup\antigravity-app-data-20261204`）。所以不复制数据，改成多一个预设「Antigravity App 的历史」直接接 App 的数据；用前要关掉 App。
    - 已验证（第二轮）：App 关着时，工作台用「Antigravity App」agent 续了 App 里的旧对话「ai-trio t-20261201-085703-96ro」，发「工作台测试：请只回复「收到」」，26 秒后回「收到」。
-   - 待用户确认：再打开 App，这个对话里能不能看到这一问一答。
+   - 用户确认：再打开 App，在这个对话里看到了这一问一答。
+   - **项目**：App 的项目定义在 `~/.gemini/config/projects/<id>.json`（名字 + 文件夹），每个对话属于哪个项目记在 App 数据目录的 `conversation_summaries.db`（`project_id`）。**通过 ACP 新建的对话一律归到 `default-cli-project`（「CLI Project」）**：ACP 没有选项目的参数；试过环境变量 `ANTIGRAVITY_PROJECT_ID`、`agy acp --add-dir <项目文件夹>`、新建时把工作目录设成项目文件夹（实测新建了一个「工作台测试回复」，工作区是 `D:\个人`，项目仍是 CLI Project），都不行。`agy` 普通命令行有 `--project`，但它的数据在 `~/.gemini/antigravity-cli`，App 看不到。
+   - 所以要把对话放进某个项目：先在 App 里那个项目下建对话，关掉 App，再到工作台「各 agent 的历史」里「接着聊」——接着聊不改项目。侧栏现在按项目分组显示 App 的对话（只读 `conversation_summaries.db`，子 agent 的对话不单独列）。没做「事后改 App 数据把对话挪进项目」，App 一升级就可能坏。
    - agy 返回的工作目录有时是 URL 形式（`/d%3A/...`），工作台会转回 `D:\...` 再显示和续聊。
 3. **Claude Code + Remote Control：可以，但要开一个交互窗口。**（用户先处理了账号「on hold」的问题，之后实测，Claude Code 2.1.322）
    - 已验证：工作台用 `claude -p --output-format json`（新会话）和 `--resume <id>`（续聊）对话正常，会话列表、读历史都可以。

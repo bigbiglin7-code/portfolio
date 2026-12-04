@@ -240,11 +240,23 @@
   function renderNativeSessions() {
     const box = $('#native-list');
     if (!S.nativeSessions.length) { box.innerHTML = '<p class="muted pad">还没有会话</p>'; return; }
-    box.innerHTML = S.nativeSessions.map((s, i) => `
+    const row = (s, i) => `
       <div class="conv-item native ${S.preview?.session.id === s.id ? 'active' : ''}" data-i="${i}">
         <span class="conv-title">${esc(s.title || '（无标题）')}${s.cwd ? `<small>${esc(s.cwd)}</small>` : ''}</span>
         <span class="conv-time">${s.updatedAt ? fmtTime(s.updatedAt) : ''}</span>
-      </div>`).join('');
+      </div>`;
+    // Antigravity App 的对话按项目分组（组按最近一次更新排）
+    if (S.nativeSessions.some((s) => s.project)) {
+      const groups = new Map();
+      S.nativeSessions.forEach((s, i) => {
+        const k = s.project || '不在项目里';
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(row(s, i));
+      });
+      box.innerHTML = [...groups].map(([name, rows]) => `<div class="native-group">${esc(name)}</div>${rows.join('')}`).join('');
+      return;
+    }
+    box.innerHTML = S.nativeSessions.map(row).join('');
   }
 
   async function openPreview(session) {
