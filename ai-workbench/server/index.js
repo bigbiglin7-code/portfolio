@@ -10,6 +10,7 @@ import { AgentRegistry } from './agents.js';
 import { Orchestrator, httpError } from './orchestrator.js';
 import { getAdapter, listAdapterTypes } from './adapters/index.js';
 import { PRESETS } from './presets.js';
+import { WhatsAppLink, setWhatsApp, toJid } from './whatsapp.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -32,7 +33,7 @@ class EventHub {
   }
 }
 
-export function createServer({ dataDir = DATA_DIR } = {}) {
+export function createServer({ dataDir = DATA_DIR, whatsapp } = {}) {
   const store = new Store(dataDir);
   const config = store.loadConfig();
   const agents = new AgentRegistry(store);
@@ -41,7 +42,23 @@ export function createServer({ dataDir = DATA_DIR } = {}) {
   const heartbeat = setInterval(() => { for (const r of events.clients) r.write(': ping\n\n'); }, 25000);
   heartbeat.unref();
 
-  const broadcastAgents = () => events.broadcast({ type: 'agents', agents: agents.publicList() });
+  // WhatsApp 关联设备：只记录被设成 agent 的那几个聊天
+  const wa = whatsapp ?? new WhatsAppLink(dataDir);
+  setWhatsApp(wa);
+  const watchWhatsApp = () => { for (const a of agents.all()) if (a.type === 'whatsapp') wa.watch(toJid(a.config.to)); };
+  watchWhatsApp();
+  wa.on?.('state', (state) => events.broadcast({ type: 'whatsapp', state }));
+
+  const broadcastAgents = () => { watchWhatsApp(); events.broadcast({ type: 'agents', agents: agents.publicList() }); };
+
+  const historyAdapter = (id) => {
+    const agent = agents.get(id);
+    if (!agent) throw httpError(404, '没有这个 agent');
+    const adapter = getAdapter(agent.type);
+    if (!adapter?.listSessions) throw httpError(400, `「${agent.name}」这种接入类型没有原生历史`);
+    return { agent, adapter };
+  };
+  const qs = (url, k) => String(url.searchParams.get(k) ?? '').slice(0, 500);
 
   // ---------- 路由 ----------
   const routes = [];
@@ -80,6 +97,39 @@ export function createServer({ dataDir = DATA_DIR } = {}) {
     return { models: await adapter.listModels({ config: draft.config, signal: AbortSignal.timeout(20000) }) };
   });
 
+  // 各 agent 自己软件里的历史（侧栏）
+  route('GET', '/api/agents/([\\w-]+)/sessions', async ({ params }) => {
+    const { agent, adapter } = historyAdapter(params[0]);
+    const sessions = await adapter.listSessions({ config: agent.config, signal: AbortSignal.timeout(120000) });
+    return { sessions: sessions.slice(0, 300) };
+  });
+  route('GET', '/api/agents/([\\w-]+)/session', async ({ params, url }) => {
+    const { agent, adapter } = historyAdapter(params[0]);
+    const sessionId = qs(url, 'sid');
+    if (!sessionId) throw httpError(400, '缺少会话 id');
+    const messages = await adapter.readSession({ config: agent.config, sessionId, cwd: qs(url, 'cwd'), signal: AbortSignal.timeout(120000) });
+    return { messages: messages.slice(-400) };
+  });
+  route('POST', '/api/agents/([\\w-]+)/continue', async ({ params, body }) => {
+    const { agent, adapter } = historyAdapter(params[0]);
+    const sessionId = String(body.sessionId ?? '').slice(0, 200);
+    if (!sessionId) throw httpError(400, '缺少会话 id');
+    const cwd = String(body.cwd ?? '').slice(0, 500);
+    let messages = [];
+    if (adapter.readSession) {
+      try {
+        messages = await adapter.readSession({ config: agent.config, sessionId, cwd, signal: AbortSignal.timeout(120000) });
+      } catch (e) {
+        messages = [{ role: 'assistant', text: `（没能读出旧消息：${e.message}。接着聊不受影响。）` }];
+      }
+    }
+    return orch.continueNative({ agent, sessionId, cwd, title: String(body.title ?? '').slice(0, 60), messages });
+  });
+
+  route('GET', '/api/whatsapp', () => wa.publicState());
+  route('POST', '/api/whatsapp/connect', () => wa.connect());
+  route('POST', '/api/whatsapp/logout', async () => { await wa.logout(); return wa.publicState(); });
+
   route('GET', '/api/access', ({ req }) => ({ links: accessLinks(config.accessToken, req) }));
 
   // ---------- 请求处理 ----------
@@ -115,7 +165,7 @@ export function createServer({ dataDir = DATA_DIR } = {}) {
       if (params.some((p) => !ID_RE.test(p))) return sendJson(res, 400, { error: '非法参数' });
       try {
         const body = req.method === 'GET' ? {} : await readBody(req);
-        const out = await r.handler({ req, params, body });
+        const out = await r.handler({ req, params, body, url });
         return sendJson(res, 200, out ?? { ok: true });
       } catch (e) {
         return sendJson(res, e.status ?? (e instanceof SyntaxError ? 400 : 500), { error: e.message });
@@ -131,7 +181,10 @@ export function createServer({ dataDir = DATA_DIR } = {}) {
       if (!res.headersSent) sendJson(res, 500, { error: e.message });
     });
   });
-  return { server, config, store, agents, orch };
+  server.on('close', () => wa.stop?.());
+  // 关联过就自动连上，好收 Muse 的回复
+  if (!whatsapp && wa.linked()) wa.connect().catch((e) => console.warn(`WhatsApp 连接失败：${e.message}`));
+  return { server, config, store, agents, orch, whatsapp: wa };
 }
 
 // ---------- 小工具 ----------

@@ -15,7 +15,18 @@
         <span class="brand">AI 工作台</span>
         <button id="btn-new" class="btn small">＋ 新对话</button>
       </div>
+      <div class="side-tabs" role="tablist">
+        <button class="side-tab active" data-side="convs" role="tab">工作台对话</button>
+        <button class="side-tab" data-side="native" role="tab">各 agent 的历史</button>
+      </div>
       <nav id="conv-list" aria-label="对话列表"></nav>
+      <div id="native-pane" hidden>
+        <div class="native-head">
+          <select id="native-agent" aria-label="选择 agent"></select>
+          <button id="native-refresh" class="btn tiny" title="刷新">↻</button>
+        </div>
+        <div id="native-list" aria-label="原生会话列表"></div>
+      </div>
       <div class="side-foot">
         <button id="btn-settings" class="btn ghost">⚙ 设置</button>
       </div>
@@ -65,7 +76,8 @@
       <label>主持人<select name="host"></select></label>
       <fieldset><legend>参与成员</legend><div id="discuss-members" class="checks"></div></fieldset>
       <label>最多几轮<input type="number" name="rounds" min="1" max="5" value="3"></label>
-      <p class="hint">每轮：成员评审 → 全员同意就结束，否则主持人修改。到最大轮数后主持人出最终版，并列出仍有分歧的点。</p>
+      <label class="inline"><input type="checkbox" name="writeBack" checked> 结束后把「任务 + 最终方案」发给每个软件本体参与者一条，让它记住</label>
+      <p class="hint">讨论的每一轮都走各家 API（软件本体用它的「讨论时改用」代答），不在 Claude Code、dsh 等软件里留会话。每轮：成员评审 → 全员同意就结束，否则主持人修改。到最大轮数后主持人出最终版，并列出仍有分歧的点。</p>
       <div class="dlg-btns">
         <button value="cancel" class="btn ghost" formnovalidate>取消</button>
         <button value="ok" class="btn primary">开始</button>
@@ -82,6 +94,7 @@
       </div>
       <div class="tabs">
         <button class="tab active" data-tab="agents">Agent</button>
+        <button class="tab" data-tab="whatsapp">WhatsApp</button>
         <button class="tab" data-tab="access">手机访问</button>
       </div>
       <div class="tab-body" data-tab-body="agents">
@@ -95,6 +108,11 @@
           </div>
           <form id="agent-form" autocomplete="off"></form>
         </div>
+      </div>
+      <div class="tab-body hidden" data-tab-body="whatsapp">
+        <p>工作台作为你 WhatsApp 的「已关联设备」登录，用来给 Muse 发消息、收回复。对话留在你和 Muse 的 WhatsApp 聊天里。</p>
+        <p class="warn">这是非官方方式，违反 WhatsApp 的自动化条款，有封号风险。工作台只在你发消息时才发，一次一条。</p>
+        <div id="wa-box"></div>
       </div>
       <div class="tab-body hidden" data-tab-body="access">
         <p>手机和电脑在同一个 Wi-Fi，或者都装了 Tailscale 时，用手机浏览器打开下面的链接。第一次打开后会记住，以后直接访问地址即可。</p>

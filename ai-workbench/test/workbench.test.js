@@ -57,18 +57,29 @@ after(() => {
   fs.rmSync(FAKE_CLI, { force: true });
 });
 
-test('首次启动有 4 个默认 agent，Key 不外泄', async () => {
+test('首次启动：4 个软件本体 + 4 个讨论用 API，Key 不外泄', async () => {
   const st = await api('GET', '/api/state');
-  const ids = st.agents.map((a) => a.id);
-  for (const id of ['claude', 'muse', 'antigravity', 'dsh']) assert.ok(ids.includes(id), id);
-  await api('POST', '/api/agents', { ...st.agents.find((a) => a.id === 'dsh'), config: { ...st.agents.find((a) => a.id === 'dsh').config, apiKey: 'sk-secret-1234' } });
+  const byId = Object.fromEntries(st.agents.map((a) => [a.id, a]));
+  assert.equal(byId.claude.type, 'claude-code');
+  assert.equal(byId.dsh.type, 'acp');
+  assert.equal(byId.antigravity.type, 'acp');
+  assert.equal(byId.muse.type, 'whatsapp');
+  // 软件本体讨论时改用的 API agent 都存在，且不出现在发消息的勾选里
+  for (const id of ['claude', 'dsh', 'antigravity', 'muse']) {
+    const via = byId[byId[id].discussVia];
+    assert.ok(via, `${id} 的讨论代答 ${byId[id].discussVia}`);
+    assert.equal(via.discussOnly, true);
+    assert.equal(via.native, false);
+  }
+  await api('POST', '/api/agents', { ...byId['deepseek-api'], config: { ...byId['deepseek-api'].config, apiKey: 'sk-secret-1234' } });
   const st2 = await api('GET', '/api/state');
-  const dsh = st2.agents.find((a) => a.id === 'dsh');
-  assert.equal(dsh.config.apiKey, '••••1234');
+  const ds = st2.agents.find((a) => a.id === 'deepseek-api');
+  assert.equal(ds.config.apiKey, '••••1234');
   // 用掩码回传时保留原 Key
-  await api('POST', '/api/agents', { ...dsh, name: 'dsh2' });
-  assert.equal(srv.agents.get('dsh').config.apiKey, 'sk-secret-1234');
-  assert.equal(srv.agents.get('dsh').name, 'dsh2');
+  await api('POST', '/api/agents', { ...ds, name: 'DeepSeek API 2' });
+  assert.equal(srv.agents.get('deepseek-api').config.apiKey, 'sk-secret-1234');
+  assert.equal(srv.agents.get('deepseek-api').name, 'DeepSeek API 2');
+  assert.equal(srv.agents.get('deepseek-api').discussOnly, true);
 });
 
 test('写操作必须带自定义头（防跨站）', async () => {

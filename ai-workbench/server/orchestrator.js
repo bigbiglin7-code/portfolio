@@ -12,6 +12,7 @@ export class Orchestrator {
     this.events = events;
     this.convs = new Map();
     this.running = new Map(); // itemId -> { ctrl, stopped }
+    this.busy = new Set(); // `${convId}|${agentId}`：软件本体的同一个会话不能同时写两条
     for (const conv of store.loadConversations()) {
       if (markInterrupted(conv)) store.saveConversation(conv);
       this.convs.set(conv.id, conv);
@@ -75,16 +76,17 @@ export class Orchestrator {
 
   // ---------- 调用一个 agent ----------
 
-  async call(agent, system, messages, signal) {
+  // session：软件本体的原生会话 { sessionId, cwd }，没有就新开
+  async call(agent, system, messages, signal, session) {
     const adapter = getAdapter(agent.type);
     if (!adapter) throw new Error(`不认识的接入类型：${agent.type}`);
     const timeoutMs = (Number(agent.config.timeoutSec) || 300) * 1000;
     const sig = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
     const t0 = Date.now();
     try {
-      const r = await adapter.chat({ config: agent.config, system, messages, signal: sig });
+      const r = await adapter.chat({ config: agent.config, system, messages, signal: sig, session });
       const costUsd = Number.isFinite(r.costUsd) ? r.costUsd : computeCost(agent.config, r.usage);
-      return { text: r.text ?? '', usage: r.usage, costUsd, ms: Date.now() - t0 };
+      return { text: r.text ?? '', usage: r.usage, costUsd, ms: Date.now() - t0, sessionId: r.sessionId };
     } catch (e) {
       if (sig.aborted && !signal?.aborted) throw new Error(`超时（${timeoutMs / 1000} 秒没有回应）`);
       if (signal?.aborted) throw new Error('已取消');
@@ -101,6 +103,7 @@ export class Orchestrator {
     if (!ids.length) throw httpError(400, '至少选一个 agent');
     const agents = ids.map((id) => this.#requireAgent(id));
     const conv = convId ? this.get(convId) : this.#create(text);
+    for (const a of agents) this.#checkFree(conv, a);
 
     const userItem = { id: newId('u'), type: 'user', text, targets: ids, ts: Date.now() };
     conv.items.push(userItem);
@@ -113,8 +116,10 @@ export class Orchestrator {
     const conv = this.get(convId);
     const old = this.#findItem(conv, itemId, 'reply');
     if (old.status === 'pending') throw httpError(400, '还在回答中');
+    if (old.imported) throw httpError(400, '这是从原软件导入的旧记录，不能重试');
     const userItem = this.#findItem(conv, old.parentId, 'user');
     const agent = this.#requireAgent(old.agentId);
+    this.#checkFree(conv, agent);
     conv.items = conv.items.filter((i) => i.id !== old.id);
     this.events.broadcast({ type: 'item-removed', convId, itemId: old.id });
     this.#startReply(conv, userItem, agent);
@@ -139,21 +144,94 @@ export class Orchestrator {
     run.ctrl.abort();
   }
 
+  #isNative(agent) {
+    return !!getAdapter(agent.type)?.native;
+  }
+
+  #checkFree(conv, agent) {
+    if (this.#isNative(agent) && this.busy.has(`${conv.id}|${agent.id}`)) {
+      throw httpError(400, `「${agent.name}」还在处理这个对话里的上一条，等它答完再发`);
+    }
+  }
+
+  #sessionOf(conv, agentId) {
+    const s = conv.sessions?.[agentId];
+    return s ? { sessionId: s.id, cwd: s.cwd || undefined } : undefined;
+  }
+
+  #setSession(conv, agentId, sessionId) {
+    if (!sessionId) return;
+    const prev = conv.sessions?.[agentId];
+    if (prev?.id === sessionId) return;
+    conv.sessions = { ...conv.sessions, [agentId]: { id: sessionId, cwd: prev?.cwd ?? '' } };
+  }
+
+  // 软件本体：已有会话就只发这一条（它自己记得前面的话）；新会话把本对话里它看过的历史一起带上
+  async #nativeTurn(conv, agent, text, signal) {
+    const key = `${conv.id}|${agent.id}`;
+    this.busy.add(key);
+    try {
+      const session = this.#sessionOf(conv, agent.id);
+      const messages = session ? [{ role: 'user', content: text }] : [...this.#historyFor(conv, agent.id, null), { role: 'user', content: text }];
+      // 软件本体有自己的人设；不塞工作台的系统提示（否则会出现在原软件里当第一条消息和标题）
+      const r = await this.call(agent, P.nativeSystem(agent), messages, signal, session);
+      this.#setSession(conv, agent.id, r.sessionId);
+      return r;
+    } finally {
+      this.busy.delete(key);
+    }
+  }
+
   #startReply(conv, userItem, agent) {
     const item = { id: newId('r'), type: 'reply', parentId: userItem.id, agentId: agent.id, status: 'pending', ts: Date.now() };
-    const history = this.#historyFor(conv, agent.id, userItem.id);
+    const native = this.#isNative(agent);
+    const history = native ? null : this.#historyFor(conv, agent.id, userItem.id);
     conv.items.push(item);
     this.#persist(conv, item);
 
     const ctx = { ctrl: new AbortController(), stopped: false };
     this.running.set(item.id, ctx);
-    this.call(agent, P.chatSystem(agent), [...history, { role: 'user', content: userItem.text }], ctx.ctrl.signal)
+    const job = native
+      ? this.#nativeTurn(conv, agent, userItem.text, ctx.ctrl.signal)
+      : this.call(agent, P.chatSystem(agent), [...history, { role: 'user', content: userItem.text }], ctx.ctrl.signal);
+    job
       .then((r) => Object.assign(item, { status: 'done', text: r.text, usage: r.usage, costUsd: r.costUsd, ms: r.ms }))
       .catch((e) => Object.assign(item, { status: 'error', error: errMsg(e) }))
       .finally(() => {
         this.running.delete(item.id);
         if (this.convs.has(conv.id)) this.#persist(conv, item);
       });
+  }
+
+  // ---------- 原生历史：接着聊 ----------
+
+  // 把 agent 自己软件里的一个旧会话变成工作台对话：旧消息只读显示，之后发的消息接着这个会话
+  continueNative({ agent, sessionId, cwd, title, messages }) {
+    for (const c of this.convs.values()) {
+      if (c.source?.agentId === agent.id && c.source?.sessionId === sessionId) return { convId: c.id };
+    }
+    const conv = this.#create(title || `${agent.name} 的旧会话`);
+    conv.sessions = { [agent.id]: { id: sessionId, cwd: cwd || '' } };
+    conv.source = { agentId: agent.id, sessionId };
+    let user = null;
+    let reply = null;
+    for (const m of (messages ?? []).slice(-200)) {
+      if (m.role === 'user') {
+        user = { id: newId('u'), type: 'user', text: m.text, targets: [agent.id], ts: m.ts ?? conv.createdAt, imported: true };
+        reply = null;
+        conv.items.push(user);
+      } else {
+        if (!user) {
+          user = { id: newId('u'), type: 'user', text: '（更早的对话没有导入）', targets: [agent.id], ts: m.ts ?? conv.createdAt, imported: true };
+          conv.items.push(user);
+        }
+        if (reply) { reply.text += `\n\n${m.text}`; continue; }
+        reply = { id: newId('r'), type: 'reply', parentId: user.id, agentId: agent.id, status: 'done', text: m.text, ts: m.ts ?? conv.createdAt, imported: true };
+        conv.items.push(reply);
+      }
+    }
+    this.#persist(conv);
+    return { convId: conv.id };
   }
 
   // 某个 agent 在本对话里能看到的历史：发给它的消息 + 它的回答 + 讨论的最终方案
@@ -176,13 +254,33 @@ export class Orchestrator {
 
   // ---------- 讨论（主持模式） ----------
 
-  startDiscussion({ convId, task, hostId, participantIds, maxRounds, fromGroupId }) {
+  // 讨论走 API：软件本体用它的「讨论时改用」agent 代答，不在软件里留会话
+  #viaFor(agent) {
+    if (agent.discussVia) {
+      const v = this.agents.get(agent.discussVia);
+      if (!v) throw httpError(400, `「${agent.name}」的「讨论时改用」指向的 agent 不存在了，到设置里重新选`);
+      if (!v.enabled) throw httpError(400, `「${agent.name}」讨论时改用的「${v.name}」已停用`);
+      if (this.#isNative(v)) throw httpError(400, `讨论要走 API：「${agent.name}」讨论时改用的「${v.name}」也是软件本体`);
+      return v;
+    }
+    if (this.#isNative(agent)) {
+      throw httpError(400, `「${agent.name}」是软件本体，讨论要走 API。到 设置 → ${agent.name} → 「讨论时改用」选一个 API agent`);
+    }
+    return agent;
+  }
+
+  startDiscussion({ convId, task, hostId, participantIds, maxRounds, fromGroupId, writeBack }) {
     task = String(task ?? '').trim();
     if (!task) throw httpError(400, '讨论任务不能为空');
     const host = this.#requireAgent(hostId);
     const participants = [...new Set(participantIds ?? [])].filter((id) => id !== host.id);
     participants.forEach((id) => this.#requireAgent(id));
     if (!participants.length) throw httpError(400, '除了主持人，至少还要一个成员');
+    const via = {};
+    for (const a of [host, ...participants.map((id) => this.agents.get(id))]) {
+      const v = this.#viaFor(a);
+      if (v.id !== a.id) via[a.id] = v.id;
+    }
     const conv = convId ? this.get(convId) : this.#create(task);
     if (fromGroupId) this.#findItem(conv, fromGroupId, 'user');
 
@@ -191,6 +289,7 @@ export class Orchestrator {
       task, hostId: host.id, participants, fromGroupId: fromGroupId ?? null,
       maxRounds: Math.min(5, Math.max(1, Number(maxRounds) || 3)),
       round: 0, status: 'running', steps: [], notes: [], final: null, consensus: null, costUsd: null,
+      via, writeBack: writeBack !== false, memos: [],
     };
     conv.items.push(d);
     this.#persist(conv, d);
@@ -214,11 +313,14 @@ export class Orchestrator {
     const signal = ctx.ctrl.signal;
     const touch = () => { if (this.convs.has(conv.id)) this.#persist(conv, d); };
     const runStep = async (fields, agent, system, prompt) => {
+      // 名字和角色设定用原 agent 的，实际调用它的 API 代答
+      const runner = (d.via?.[agent.id] && this.agents.get(d.via[agent.id])) || agent;
       const s = { id: newId('s'), status: 'running', ts: Date.now(), agentId: agent.id, ...fields };
+      if (runner !== agent) s.via = runner.id;
       d.steps.push(s);
       touch();
       try {
-        const r = await this.call(agent, system, [{ role: 'user', content: prompt }], signal);
+        const r = await this.call(runner, system, [{ role: 'user', content: prompt }], signal);
         Object.assign(s, { status: 'done', text: r.text, usage: r.usage, costUsd: r.costUsd, ms: r.ms });
         if (Number.isFinite(r.costUsd)) d.costUsd = (d.costUsd ?? 0) + r.costUsd;
         if (s.kind === 'critique') s.verdict = P.parseVerdict(r.text);
@@ -280,13 +382,40 @@ export class Orchestrator {
       this.running.delete(d.id);
       touch();
     }
+    if (d.status === 'done' && d.final && d.writeBack) await this.#writeBack(conv, d, touch);
+  }
+
+  // 讨论结束：经日常通道给每个软件本体参与者发一条「任务 + 最终方案」，让它记住结论
+  async #writeBack(conv, d, touch) {
+    const targets = [d.hostId, ...d.participants]
+      .map((id) => this.agents.get(id))
+      .filter((a) => a?.enabled && this.#isNative(a));
+    if (!targets.length) return;
+    d.memos = targets.map((a) => ({ agentId: a.id, status: 'pending' }));
+    touch();
+    const prompt = P.memoPrompt(d.task, d.final);
+    await Promise.all(targets.map(async (a, i) => {
+      const m = d.memos[i];
+      if (this.busy.has(`${conv.id}|${a.id}`)) {
+        Object.assign(m, { status: 'skipped', error: '它正在回答这个对话里的别的消息，没发' });
+        return touch();
+      }
+      try {
+        const r = await this.#nativeTurn(conv, a, prompt);
+        Object.assign(m, { status: 'done', text: r.text.slice(0, 200), costUsd: r.costUsd });
+        if (Number.isFinite(r.costUsd)) d.costUsd = (d.costUsd ?? 0) + r.costUsd;
+      } catch (e) {
+        Object.assign(m, { status: 'error', error: errMsg(e) });
+      }
+      touch();
+    }));
   }
 }
 
 // ---------- 工具函数 ----------
 
 function summary(conv) {
-  return { id: conv.id, title: conv.title, createdAt: conv.createdAt, updatedAt: conv.updatedAt };
+  return { id: conv.id, title: conv.title, createdAt: conv.createdAt, updatedAt: conv.updatedAt, sourceAgent: conv.source?.agentId ?? null };
 }
 
 function markInterrupted(conv) {
@@ -300,6 +429,9 @@ function markInterrupted(conv) {
       it.status = 'interrupted';
       for (const s of it.steps) if (s.status === 'running') s.status = 'cancelled';
       changed = true;
+    }
+    for (const m of it.memos ?? []) {
+      if (m.status === 'pending') { Object.assign(m, { status: 'error', error: '工作台重启，没发完' }); changed = true; }
     }
   }
   return changed;

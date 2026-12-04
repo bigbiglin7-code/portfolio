@@ -29,12 +29,19 @@
     selected: new Set(JSON.parse(localStorage.getItem('wb.selected') || '[]')),
     open: new Set(), // 展开的讨论步骤
     editing: null, // 设置页正在编辑的 agent 草稿
+    side: 'convs', // 侧栏：工作台对话 / 各 agent 的历史
+    nativeAgent: localStorage.getItem('wb.nativeAgent') || '',
+    nativeSessions: [],
+    preview: null, // 正在预览的原生会话 { agentId, session, messages }
+    wa: null, // WhatsApp 连接状态
   };
 
   const agentById = (id) => S.agents.find((a) => a.id === id);
   const agentName = (id) => agentById(id)?.name ?? id;
   const agentColor = (id) => agentById(id)?.color ?? '#999';
   const enabledAgents = () => S.agents.filter((a) => a.enabled);
+  // 发消息时可勾的：不包括「只在讨论中使用」的 API agent
+  const chatAgents = () => enabledAgents().filter((a) => !a.discussOnly);
 
   function toast(msg, ms = 3200) {
     const t = $('#toast');
@@ -71,8 +78,8 @@
   async function init() {
     const st = await api('GET', '/api/state');
     Object.assign(S, { agents: st.agents, types: st.adapterTypes, presets: st.presets, convs: st.conversations });
-    for (const id of [...S.selected]) if (!agentById(id)?.enabled) S.selected.delete(id);
-    if (!S.selected.size && enabledAgents()[0]) S.selected.add(enabledAgents()[0].id);
+    pruneSelected();
+    if (!S.selected.size && chatAgents()[0]) S.selected.add(chatAgents()[0].id);
     renderChips();
     renderConvList();
     const hashId = location.hash.slice(1);
@@ -127,11 +134,20 @@
         break;
       case 'agents':
         S.agents = ev.agents;
-        for (const id of [...S.selected]) if (!agentById(id)?.enabled) S.selected.delete(id);
+        pruneSelected();
         renderChips();
+        if (S.side === 'native') renderNativeAgents();
         if ($('#dlg-settings').open) renderAgentList();
         break;
+      case 'whatsapp':
+        S.wa = ev.state;
+        renderWhatsApp();
+        break;
     }
+  }
+
+  function pruneSelected() {
+    for (const id of [...S.selected]) if (!chatAgents().some((a) => a.id === id)) S.selected.delete(id);
   }
 
   // ================= 对话列表 =================
@@ -141,7 +157,7 @@
     if (!S.convs.length) { nav.innerHTML = '<p class="muted pad">还没有对话</p>'; return; }
     nav.innerHTML = S.convs.map((c) => `
       <div class="conv-item ${S.conv?.id === c.id ? 'active' : ''}" data-id="${c.id}">
-        <span class="conv-title">${esc(c.title)}</span>
+        <span class="conv-title">${c.sourceAgent ? `<span class="dot" style="--c:${agentColor(c.sourceAgent)}" title="接着 ${esc(agentName(c.sourceAgent))} 的旧会话"></span>` : ''}${esc(c.title)}</span>
         <span class="conv-time">${fmtTime(c.updatedAt)}</span>
         <button class="conv-del" data-del="${c.id}" title="删除" aria-label="删除对话">✕</button>
       </div>`).join('');
@@ -153,6 +169,7 @@
     try {
       const conv = await api('GET', `/api/conversations/${id}`);
       S.conv = conv;
+      S.preview = null;
       history.replaceState(null, '', `#${id}`);
       renderConv(keepScroll);
       renderConvList();
@@ -169,6 +186,7 @@
 
   function newConv() {
     S.conv = null;
+    S.preview = null;
     history.replaceState(null, '', location.pathname);
     renderConv();
     renderConvList();
@@ -176,13 +194,125 @@
     $('#input').focus();
   }
 
+  // ================= 各 agent 的历史（原生会话） =================
+
+  function showSide(which) {
+    S.side = which;
+    $$('.side-tab').forEach((t) => t.classList.toggle('active', t.dataset.side === which));
+    $('#conv-list').hidden = which !== 'convs';
+    $('#native-pane').hidden = which !== 'native';
+    if (which === 'native') { renderNativeAgents(); loadNativeSessions(); }
+  }
+
+  function historyAgents() {
+    return S.agents.filter((a) => a.hasHistory && a.enabled);
+  }
+
+  function renderNativeAgents() {
+    const list = historyAgents();
+    if (!list.some((a) => a.id === S.nativeAgent)) S.nativeAgent = list[0]?.id ?? '';
+    $('#native-agent').innerHTML = list.length
+      ? list.map((a) => `<option value="${a.id}" ${a.id === S.nativeAgent ? 'selected' : ''}>${esc(a.name)}</option>`).join('')
+      : '<option value="">没有能读历史的 agent</option>';
+  }
+
+  async function loadNativeSessions() {
+    const box = $('#native-list');
+    const id = S.nativeAgent;
+    if (!id) { box.innerHTML = '<p class="muted pad">软件本体类 agent（Claude Code、ACP、WhatsApp）才有自己的历史</p>'; return; }
+    localStorage.setItem('wb.nativeAgent', id);
+    box.innerHTML = '<p class="muted pad">读取中…（要启动一下 agent，可能要几秒）</p>';
+    try {
+      const r = await api('GET', `/api/agents/${id}/sessions`);
+      if (S.nativeAgent !== id) return;
+      S.nativeSessions = r.sessions;
+      renderNativeSessions();
+    } catch (e) {
+      box.innerHTML = `<p class="error pad">${esc(e.message)}</p>`;
+    }
+  }
+
+  function renderNativeSessions() {
+    const box = $('#native-list');
+    if (!S.nativeSessions.length) { box.innerHTML = '<p class="muted pad">还没有会话</p>'; return; }
+    box.innerHTML = S.nativeSessions.map((s, i) => `
+      <div class="conv-item native ${S.preview?.session.id === s.id ? 'active' : ''}" data-i="${i}">
+        <span class="conv-title">${esc(s.title || '（无标题）')}${s.cwd ? `<small>${esc(s.cwd)}</small>` : ''}</span>
+        <span class="conv-time">${s.updatedAt ? fmtTime(s.updatedAt) : ''}</span>
+      </div>`).join('');
+  }
+
+  async function openPreview(session) {
+    const agentId = S.nativeAgent;
+    S.conv = null;
+    S.preview = { agentId, session, messages: null };
+    history.replaceState(null, '', location.pathname);
+    renderConv();
+    renderConvList();
+    renderNativeSessions();
+    document.body.classList.remove('side-open');
+    try {
+      const r = await api('GET', `/api/agents/${agentId}/session?sid=${encodeURIComponent(session.id)}&cwd=${encodeURIComponent(session.cwd ?? '')}`);
+      if (S.preview?.session.id !== session.id) return;
+      S.preview.messages = r.messages;
+    } catch (e) {
+      if (S.preview?.session.id !== session.id) return;
+      S.preview.error = e.message;
+    }
+    renderConv();
+  }
+
+  async function continuePreview() {
+    const p = S.preview;
+    if (!p) return;
+    $('#btn-continue').disabled = true;
+    try {
+      const r = await api('POST', `/api/agents/${p.agentId}/continue`, { sessionId: p.session.id, cwd: p.session.cwd ?? '', title: p.session.title });
+      S.selected = new Set([p.agentId]);
+      renderChips();
+      showSide('convs');
+      await openConv(r.convId);
+      $('#input').focus();
+    } catch (e) {
+      toast(e.message);
+      $('#btn-continue').disabled = false;
+    }
+  }
+
+  function renderPreview(box) {
+    const p = S.preview;
+    $('#conv-title').textContent = p.session.title || '（无标题）';
+    $('#empty').hidden = true;
+    const head = `
+      <div class="group preview-head">
+        <div class="banner">
+          <span class="dot" style="--c:${agentColor(p.agentId)}"></span>
+          这是 <b>${esc(agentName(p.agentId))}</b> 自己软件里的会话（只读预览）${p.session.cwd ? `<small>${esc(p.session.cwd)}</small>` : ''}
+          <button id="btn-continue" class="btn small primary">接着聊</button>
+        </div>
+      </div>`;
+    let body;
+    if (p.error) body = `<div class="group"><div class="error">读不出内容：${esc(p.error)}<br>仍然可以点「接着聊」。</div></div>`;
+    else if (!p.messages) body = '<div class="group"><div class="thinking"><span></span><span></span><span></span> 读取中…</div></div>';
+    else if (!p.messages.length) body = '<div class="group"><p class="muted">没有可显示的消息</p></div>';
+    else {
+      body = p.messages.map((m) => (m.role === 'user'
+        ? `<div class="group"><div class="user-msg"><div class="bubble">${esc(m.text).replace(/\n/g, '<br>')}</div></div></div>`
+        : `<div class="group"><article class="reply done"><header><span class="dot" style="--c:${agentColor(p.agentId)}"></span><b>${esc(agentName(p.agentId))}</b></header><div class="md">${md(m.text)}</div></article></div>`)).join('');
+    }
+    box.insertAdjacentHTML('beforeend', head + body);
+    $('#btn-continue').onclick = continuePreview;
+  }
+
   // ================= 消息区 =================
 
   function renderConv(keepScroll) {
     const box = $('#messages');
     const prevScroll = box.scrollTop;
-    $('#conv-title').textContent = S.conv?.title ?? '新对话';
     $$('.group, .discussion', box).forEach((n) => n.remove());
+    $('#composer').hidden = !!S.preview;
+    if (S.preview) { renderPreview(box); box.scrollTop = keepScroll ? prevScroll : box.scrollHeight; return; }
+    $('#conv-title').textContent = S.conv?.title ?? '新对话';
     $('#empty').hidden = !!S.conv?.items.length;
     for (const it of S.conv?.items ?? []) placeItem(it);
     for (const it of S.conv?.items ?? []) if (it.type === 'user') updateGroupActions(it.id);
@@ -255,10 +385,10 @@
     if (r.status === 'pending') btns.push(`<button class="btn tiny" data-act="cancel" data-id="${r.id}">停止</button>`);
     if (r.status === 'done') btns.push(`<button class="btn tiny" data-act="copy" data-id="${r.id}">复制</button>`);
     if (r.status === 'done' && multi && !r.adopted) btns.push(`<button class="btn tiny" data-act="adopt" data-id="${r.id}">采纳</button>`);
-    if (r.status !== 'pending') btns.push(`<button class="btn tiny" data-act="retry" data-id="${r.id}">重试</button>`);
+    if (r.status !== 'pending' && !r.imported) btns.push(`<button class="btn tiny" data-act="retry" data-id="${r.id}">重试</button>`);
     return `
       <article class="reply ${r.adopted ? 'adopted' : ''} ${r.status}" id="i-${r.id}">
-        <header><span class="dot" style="--c:${agentColor(r.agentId)}"></span><b>${esc(agentName(r.agentId))}</b>${r.adopted ? '<span class="badge good">已采纳</span>' : ''}</header>
+        <header><span class="dot" style="--c:${agentColor(r.agentId)}"></span><b>${esc(agentName(r.agentId))}</b>${r.adopted ? '<span class="badge good">已采纳</span>' : ''}${r.imported ? '<span class="badge">原软件里的旧记录</span>' : ''}</header>
         ${body}
         <footer><span class="meta">${esc(fmtMeta(r))}</span><span class="acts">${btns.join('')}</span></footer>
       </article>`;
@@ -297,9 +427,10 @@
         : s.status === 'cancelled' ? '<span class="badge">已取消</span>' : '';
       const content = s.status === 'error' ? `<div class="error">${esc(s.error)}</div>` : s.text ? `<div class="md">${md(s.text)}</div>` : '';
       const label = s.round === 0 ? '开场' : `第 ${s.round} 轮`;
+      const via = s.via ? `<small class="muted">（${esc(agentName(s.via))} 代答）</small>` : '';
       return `
         <details class="step" data-sid="${s.id}" ${S.open.has(s.id) ? 'open' : ''}>
-          <summary><span class="round">${label}</span><span class="dot" style="--c:${agentColor(s.agentId)}"></span>${esc(agentName(s.agentId))} · ${KIND[s.kind] ?? s.kind} ${verdict}${state}<span class="meta">${esc(fmtMeta(s))}</span></summary>
+          <summary><span class="round">${label}</span><span class="dot" style="--c:${agentColor(s.agentId)}"></span>${esc(agentName(s.agentId))}${via} · ${KIND[s.kind] ?? s.kind} ${verdict}${state}<span class="meta">${esc(fmtMeta(s))}</span></summary>
           ${content}
         </details>`;
     }).join('');
@@ -319,6 +450,11 @@
         </div>`;
     }
     const err = d.status === 'error' ? `<div class="error">讨论中断：${esc(d.error)}</div>` : '';
+    const MEMO = { pending: '发送中…', done: '已记下', error: '没发成功', skipped: '没发' };
+    const memos = d.memos?.length ? `
+      <div class="memos"><b>结论已发回各软件：</b>${d.memos.map((m) => `
+        <span class="memo ${m.status}" title="${esc(m.error ?? m.text ?? '')}"><span class="dot" style="--c:${agentColor(m.agentId)}"></span>${esc(agentName(m.agentId))} ${MEMO[m.status] ?? m.status}</span>`).join('')}
+      </div>` : '';
     const ctrl = d.status === 'running' ? `
       <div class="disc-ctrl">
         <input class="note-input" data-id="${d.id}" placeholder="插话：补充要求或纠正方向，下一步就会用上">
@@ -337,7 +473,7 @@
           <div class="disc-task">${esc(d.task)}</div>
         </header>
         <div class="steps">${steps}</div>
-        ${notes}${err}${final}${ctrl}
+        ${notes}${err}${final}${memos}${ctrl}
       </article>`;
   }
 
@@ -345,7 +481,7 @@
 
   function renderChips() {
     const box = $('#agent-chips');
-    const list = enabledAgents();
+    const list = chatAgents();
     if (!list.length) {
       box.innerHTML = '<span class="muted">还没有可用的 agent，去 ⚙ 设置 里添加</span>';
     } else {
@@ -358,7 +494,7 @@
   }
 
   function updateHint() {
-    const sel = enabledAgents().filter((a) => S.selected.has(a.id));
+    const sel = chatAgents().filter((a) => S.selected.has(a.id));
     const hint = $('#compose-hint');
     if (!sel.length) hint.textContent = '先选一个 agent';
     else if (sel.length === 1) hint.textContent = `单发给 ${sel[0].name}`;
@@ -370,7 +506,7 @@
     const input = $('#input');
     const text = input.value.trim();
     if (!text) return;
-    const agentIds = enabledAgents().filter((a) => S.selected.has(a.id)).map((a) => a.id);
+    const agentIds = chatAgents().filter((a) => S.selected.has(a.id)).map((a) => a.id);
     if (!agentIds.length) return toast('先选一个 agent');
     $('#btn-send').disabled = true;
     try {
@@ -390,7 +526,7 @@
   function openDiscussDialog({ task = '', memberIds = null, fromGroupId = null } = {}) {
     const dlg = $('#dlg-discuss');
     const form = $('#form-discuss');
-    const list = enabledAgents();
+    const list = chatAgents();
     if (list.length < 2) return toast('讨论至少需要两个启用的 agent');
     const chosen = (memberIds ?? [...S.selected]).filter((id) => list.some((a) => a.id === id));
     form.task.value = task;
@@ -422,6 +558,7 @@
         hostId: form.host.value,
         participantIds,
         maxRounds: Number(form.rounds.value),
+        writeBack: form.writeBack.checked,
         fromGroupId: dlg.dataset.fromGroup || undefined,
       });
       dlg.close();
@@ -449,7 +586,7 @@
     $('#agent-list').innerHTML = S.agents.map((a, i) => `
       <li class="${S.editing?.id === a.id ? 'active' : ''} ${a.enabled ? '' : 'off'}" data-id="${a.id}">
         <span class="dot" style="--c:${a.color}"></span>
-        <span class="a-name">${esc(a.name)}<small>${esc(typeLabel(a.type))}</small></span>
+        <span class="a-name">${esc(a.name)}<small>${esc(typeLabel(a.type))}${a.discussOnly ? ' · 只在讨论中用' : ''}</small></span>
         <span class="a-acts">
           <button class="btn tiny ghost" data-move="-1" ${i === 0 ? 'disabled' : ''} aria-label="上移">↑</button>
           <button class="btn tiny ghost" data-move="1" ${i === S.agents.length - 1 ? 'disabled' : ''} aria-label="下移">↓</button>
@@ -493,6 +630,10 @@
     const a = S.editing;
     if (!a) { form.innerHTML = '<p class="muted">左边选一个 agent 编辑，或从模板添加。</p>'; return; }
     const type = S.types.find((t) => t.type === a.type);
+    const viaOptions = S.agents.filter((x) => x.id !== a.id && !S.types.find((t) => t.type === x.type)?.native);
+    const viaHelp = type?.native
+      ? '软件本体参加讨论时，每一轮改用这个 API agent 代答，不在软件里留会话；讨论完只把结论发回软件。不选就不能参加讨论'
+      : '一般留空（API agent 自己就能讨论）';
     form.innerHTML = `
       <h4>${a.id ? `编辑：${esc(a.name)}` : '添加新 agent'}</h4>
       <div class="grid2">
@@ -501,6 +642,9 @@
         <label for="f-desc">擅长什么</label><input id="f-desc" name="description" value="${esc(a.description)}" placeholder="以后“自动推荐发给谁”会用到">
         <label for="f-persona">角色设定</label><textarea id="f-persona" name="persona" rows="2" placeholder="可空。例：你是我的健身教练，说话简短。">${esc(a.persona)}</textarea>
         <label for="f-enabled">启用</label><input id="f-enabled" name="enabled" type="checkbox" ${a.enabled !== false ? 'checked' : ''}>
+        <label for="f-discussOnly">只在讨论中用</label><input id="f-discussOnly" name="discussOnly" type="checkbox" ${a.discussOnly ? 'checked' : ''} title="勾上后不出现在发消息的勾选里，只给软件本体讨论时代答">
+        <label for="f-discussVia">讨论时改用</label>
+        <div><select id="f-discussVia" name="discussVia"><option value="">（不改用）</option>${viaOptions.map((x) => `<option value="${x.id}" ${x.id === a.discussVia ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select><small class="help">${esc(viaHelp)}</small></div>
         <label for="f-type">接入类型</label>
         <select id="f-type" name="type">${S.types.map((t) => `<option value="${t.type}" ${t.type === a.type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>
       </div>
@@ -532,6 +676,8 @@
       description: form.description.value,
       persona: form.persona.value,
       enabled: form.enabled.checked,
+      discussOnly: form.discussOnly.checked,
+      discussVia: form.discussVia.value,
       type: type.type,
       config,
     };
@@ -602,6 +748,45 @@
     }
   }
 
+  // ================= WhatsApp =================
+
+  const WA_STATUS = { off: '未连接', connecting: '连接中…', qr: '等你扫码', open: '已连接', 'logged-out': '已退出关联', error: '出错' };
+
+  async function loadWhatsApp() {
+    try { S.wa = await api('GET', '/api/whatsapp'); } catch (e) { S.wa = { status: 'error', error: e.message }; }
+    renderWhatsApp();
+  }
+
+  function renderWhatsApp() {
+    const box = $('#wa-box');
+    if (!box || !S.wa) return;
+    const w = S.wa;
+    const parts = [`<p><b>状态：</b>${esc(WA_STATUS[w.status] ?? w.status)}${w.me ? `（${esc(w.me.split(':')[0].split('@')[0])}）` : ''}</p>`];
+    if (w.error) parts.push(`<p class="error">${esc(w.error)}</p>`);
+    if (w.status === 'qr') {
+      parts.push(w.qr
+        ? `<img class="wa-qr" src="${esc(w.qr)}" alt="WhatsApp 关联二维码">`
+        : `<textarea readonly rows="3">${esc(w.qrText ?? '')}</textarea>`);
+      parts.push('<p class="hint">手机 WhatsApp → 设置 → 已关联的设备 → 关联新设备，扫上面的码。二维码过一会儿会自动换新。</p>');
+    }
+    const btns = [];
+    if (['off', 'logged-out', 'error'].includes(w.status)) btns.push(`<button class="btn primary" data-wa="connect">${w.linked ? '重新连接' : '开始关联（显示二维码）'}</button>`);
+    if (w.linked || w.status === 'open') btns.push('<button class="btn danger" data-wa="logout">退出关联</button>');
+    parts.push(`<div class="form-btns">${btns.join('')}</div>`);
+    parts.push('<p class="hint">关联后，到「Agent」里把 Muse 的号码填进「对方的 WhatsApp 号码」。</p>');
+    box.innerHTML = parts.join('');
+  }
+
+  async function whatsappAction(act) {
+    try {
+      if (act === 'logout' && !confirm('退出 WhatsApp 关联？之后要重新扫码。')) return;
+      S.wa = await api('POST', `/api/whatsapp/${act}`);
+      renderWhatsApp();
+    } catch (e) {
+      toast(e.message, 5000);
+    }
+  }
+
   // ================= 事件绑定 =================
 
   function autoGrow() {
@@ -636,6 +821,14 @@
     $('#input').addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
     });
+
+    $$('.side-tab').forEach((t) => { t.onclick = () => showSide(t.dataset.side); });
+    $('#native-agent').onchange = (e) => { S.nativeAgent = e.target.value; loadNativeSessions(); };
+    $('#native-refresh').onclick = loadNativeSessions;
+    $('#native-list').onclick = (e) => {
+      const item = e.target.closest('[data-i]');
+      if (item) openPreview(S.nativeSessions[Number(item.dataset.i)]);
+    };
 
     $('#conv-title').onclick = async () => {
       if (!S.conv) return;
@@ -708,12 +901,15 @@
       if (e.target.closest('[data-close]') || e.target === $('#dlg-settings')) $('#dlg-settings').close();
       const copyBtn = e.target.closest('[data-copy]');
       if (copyBtn) copy(copyBtn.dataset.copy);
+      const waBtn = e.target.closest('[data-wa]');
+      if (waBtn) whatsappAction(waBtn.dataset.wa);
     });
     $$('.tab').forEach((t) => {
       t.onclick = () => {
         $$('.tab').forEach((x) => x.classList.toggle('active', x === t));
         $$('[data-tab-body]').forEach((b) => b.classList.toggle('hidden', b.dataset.tabBody !== t.dataset.tab));
         if (t.dataset.tab === 'access') renderAccess();
+        if (t.dataset.tab === 'whatsapp') loadWhatsApp();
       };
     });
     $('#agent-list').addEventListener('click', async (e) => {
@@ -744,7 +940,11 @@
     });
     $('#btn-add-agent').onclick = () => {
       const p = S.presets.find((x) => x.id === $('#preset-select').value);
-      editAgent({ id: null, name: p.name, color: p.color, description: p.description ?? '', persona: '', enabled: true, type: p.type, config: structuredClone(p.config) });
+      editAgent({
+        id: null, name: p.name, color: p.color, description: p.description ?? '', persona: '', enabled: true,
+        discussOnly: !!p.discussOnly, discussVia: S.agents.some((x) => x.id === p.discussVia) ? p.discussVia : '',
+        type: p.type, config: structuredClone(p.config),
+      });
       $('#f-name').focus();
     };
     $('#agent-form').addEventListener('submit', saveAgent);

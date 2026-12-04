@@ -1,0 +1,315 @@
+// 软件本体（原生会话）相关：ACP、原生历史、讨论走 API 并把结论写回、WhatsApp、历史文件读取。
+// 全部用假程序和假连接，不联网不花钱。
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { createServer } from '../server/index.js';
+import { pickPermission, normalizeCwd } from '../server/adapters/acp.js';
+import { buildArgs } from '../server/adapters/claude-code.js';
+import { listDshSessions, readDshSession } from '../server/history/dsh-files.js';
+import { listClaudeSessions, readClaudeSession, projectDir } from '../server/history/claude-files.js';
+import { extractText, toJid } from '../server/whatsapp.js';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-native-'));
+const FAKE_ACP = path.join(tmp, 'fake-acp.mjs');
+process.env.FAKE_ACP_STORE = path.join(tmp, 'acp-store.json');
+
+// 假的 ACP agent：会话存在一个 JSON 文件里（跨进程保留），支持 list / resume / load / close / 权限询问
+fs.writeFileSync(FAKE_ACP, `
+import fs from 'node:fs';
+const store = process.env.FAKE_ACP_STORE;
+const load = () => { try { return JSON.parse(fs.readFileSync(store, 'utf8')); } catch { return { next: 1, sessions: {} }; } };
+const save = (db) => fs.writeFileSync(store, JSON.stringify(db));
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+const update = (sessionId, u) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: u } });
+const waiting = new Map();
+let reqId = 1000;
+let buf = '';
+process.stdin.setEncoding('utf8').on('data', (d) => {
+  buf += d;
+  let i;
+  while ((i = buf.indexOf('\\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); if (l.trim()) handle(JSON.parse(l)); }
+});
+process.stdin.on('end', () => process.exit(0));
+async function handle(m) {
+  if (!m.method) { const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m.result); } return; }
+  const ok = (result) => send({ jsonrpc: '2.0', id: m.id, result });
+  const err = (code, message) => send({ jsonrpc: '2.0', id: m.id, error: { code, message } });
+  const db = load();
+  const p = m.params ?? {};
+  switch (m.method) {
+    case 'initialize': return ok({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, resume: {}, close: {} } }, authMethods: [] });
+    case 'session/new': { const id = 'fake-' + (db.next++); db.sessions[id] = { cwd: p.cwd, title: null, msgs: [], opts: {} }; save(db); return ok({ sessionId: id }); }
+    case 'session/resume': return db.sessions[p.sessionId] ? ok({}) : err(-32002, 'session not found');
+    case 'session/load': {
+      const s = db.sessions[p.sessionId];
+      if (!s) return err(-32002, 'session not found');
+      for (const x of s.msgs) update(p.sessionId, { sessionUpdate: x.role === 'user' ? 'user_message_chunk' : 'agent_message_chunk', content: { type: 'text', text: x.text } });
+      return ok({});
+    }
+    case 'session/list': return ok({ sessions: Object.entries(db.sessions).map(([id, s]) => ({ sessionId: id, cwd: s.cwd, title: s.title, updatedAt: new Date().toISOString() })) });
+    case 'session/set_config_option': db.sessions[p.sessionId].opts[p.configId] = p.value; save(db); return ok({ configOptions: [] });
+    case 'session/close': return ok({});
+    case 'session/prompt': {
+      const text = p.prompt.map((b) => b.text).join('');
+      let perm = '';
+      if (text.includes('写文件')) {
+        const id = reqId++;
+        const res = await new Promise((r) => {
+          waiting.set(id, r);
+          send({ jsonrpc: '2.0', id, method: 'session/request_permission', params: { sessionId: p.sessionId, toolCall: { toolCallId: 't1', kind: 'edit', title: '写文件' }, options: [{ optionId: 'yes', name: '允许', kind: 'allow_once' }, { optionId: 'no', name: '拒绝', kind: 'reject_once' }] } });
+        });
+        perm = ' 权限:' + (res.outcome.optionId ?? res.outcome.outcome);
+      }
+      const db2 = load();
+      const s = db2.sessions[p.sessionId];
+      s.msgs.push({ role: 'user', text });
+      s.title = s.title ?? text.slice(0, 10);
+      const turn = s.msgs.filter((x) => x.role === 'user').length;
+      const reply = 'ACP[' + p.sessionId + '#' + turn + ']' + perm + ' opts=' + JSON.stringify(s.opts) + ' 收到:' + text.slice(-12);
+      s.msgs.push({ role: 'assistant', text: reply });
+      save(db2);
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.slice(0, 5) } });
+      update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply.slice(5) } });
+      return ok({ stopReason: 'end_turn' });
+    }
+    default: return err(-32601, 'not supported');
+  }
+}
+`);
+
+// 假的 WhatsApp 连接
+class FakeWhatsApp extends EventEmitter {
+  sent = [];
+  log = [];
+  linked() { return true; }
+  publicState() { return { status: 'open', linked: true }; }
+  watch() {}
+  stop() {}
+  async ask(to, text) {
+    this.sent.push({ to, text });
+    const reply = `Muse 收到：${text.slice(0, 10)}`;
+    this.log.push({ role: 'user', text }, { role: 'assistant', text: reply });
+    return reply;
+  }
+  history() { return this.log; }
+}
+
+let srv;
+let base;
+const fakeWa = new FakeWhatsApp();
+
+async function api(method, url, body) {
+  const res = await fetch(base + url, {
+    method,
+    headers: { 'content-type': 'application/json', 'x-requested-with': 'workbench' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) throw Object.assign(new Error(data.error), { status: res.status });
+  return data;
+}
+
+async function waitFor(fn, ms = 15000) {
+  const t0 = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - t0 > ms) throw new Error('等待超时');
+    await new Promise((r) => setTimeout(r, 40));
+  }
+}
+
+const conv = (id) => api('GET', `/api/conversations/${id}`);
+const repliesDone = (n) => async (c) => {
+  const rs = c.items.filter((i) => i.type === 'reply');
+  return rs.length >= n && rs.every((r) => r.status !== 'pending');
+};
+
+let acpAgent;
+let api1;
+
+before(async () => {
+  srv = createServer({ dataDir: path.join(tmp, 'data'), whatsapp: fakeWa });
+  await new Promise((r) => srv.server.listen(0, '127.0.0.1', r));
+  base = `http://127.0.0.1:${srv.server.address().port}`;
+  api1 = await api('POST', '/api/agents', { name: 'API甲', type: 'mock', discussOnly: true, config: { delayMs: 10 } });
+  acpAgent = await api('POST', '/api/agents', {
+    name: '假ACP', type: 'acp', discussVia: api1.id,
+    config: { command: process.execPath, args: [FAKE_ACP], cwd: tmp, configOptions: ['model=["acct","flash"]'], permissions: 'readonly', historyFiles: 'acp', timeoutSec: 60 },
+  });
+});
+
+after(() => {
+  srv.server.closeAllConnections?.();
+  srv.server.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('ACP：同一个工作台对话接着同一个原生会话聊，会话选项每次都设', async () => {
+  const s = await api('POST', '/api/send', { text: '你好', agentIds: [acpAgent.id] });
+  let c = await waitFor(async () => { const x = await conv(s.convId); return (await repliesDone(1)(x)) && x; });
+  const r1 = c.items.find((i) => i.type === 'reply');
+  assert.equal(r1.status, 'done', r1.error);
+  const sid = r1.text.match(/ACP\[(fake-\d+)#1\]/)?.[1];
+  assert.ok(sid, r1.text);
+  assert.match(r1.text, /opts=\{"model":"\[\\"acct\\",\\"flash\\"\]"\}/);
+  assert.equal(c.sessions[acpAgent.id].id, sid);
+
+  await api('POST', '/api/send', { convId: s.convId, text: '第二句', agentIds: [acpAgent.id] });
+  c = await waitFor(async () => { const x = await conv(s.convId); return (await repliesDone(2)(x)) && x; });
+  const r2 = c.items.filter((i) => i.type === 'reply')[1];
+  assert.match(r2.text, new RegExp(`ACP\\[${sid}#2\\].*收到:第二句$`), '第二条接着同一个会话，而且只发了新消息');
+});
+
+test('ACP：只读权限会拒绝写文件', async () => {
+  const s = await api('POST', '/api/send', { text: '帮我写文件', agentIds: [acpAgent.id] });
+  const c = await waitFor(async () => { const x = await conv(s.convId); return (await repliesDone(1)(x)) && x; });
+  assert.match(c.items.find((i) => i.type === 'reply').text, /权限:no/);
+  assert.equal(pickPermission('all', { toolCall: { kind: 'execute' }, options: [{ optionId: 'a', kind: 'allow_once' }] }), 'a');
+  assert.equal(pickPermission('readonly', { toolCall: { kind: 'read' }, options: [{ optionId: 'a', kind: 'allow_once' }, { optionId: 'r', kind: 'reject_once' }] }), 'a');
+  assert.equal(pickPermission('none', { toolCall: { kind: 'read' }, options: [{ optionId: 'a', kind: 'allow_once' }] }), null);
+});
+
+test('ACP：agy 返回的 URL 形式路径转回普通路径', () => {
+  const want = process.platform === 'win32' ? 'd:\\个人\\x' : '/d:/个人/x';
+  assert.equal(normalizeCwd('/d%3A/%E4%B8%AA%E4%BA%BA/x'), want);
+  assert.equal(normalizeCwd('D:\\dsh-workspace'), 'D:\\dsh-workspace');
+  assert.equal(normalizeCwd(undefined), '');
+});
+
+test('侧栏原生历史：列出、读内容、接着聊', async () => {
+  const { sessions } = await api('GET', `/api/agents/${acpAgent.id}/sessions`);
+  assert.ok(sessions.length >= 2);
+  const target = sessions.find((x) => x.title === '你好');
+  assert.ok(target, JSON.stringify(sessions));
+  const { messages } = await api('GET', `/api/agents/${acpAgent.id}/session?sid=${target.id}&cwd=${encodeURIComponent(tmp)}`);
+  assert.deepEqual(messages.map((m) => m.role), ['user', 'assistant', 'user', 'assistant']);
+
+  const r = await api('POST', `/api/agents/${acpAgent.id}/continue`, { sessionId: target.id, cwd: tmp, title: '旧会话' });
+  let c = await conv(r.convId);
+  assert.equal(c.items.filter((i) => i.imported).length, 4);
+  assert.equal(c.sessions[acpAgent.id].id, target.id);
+  // 同一个原生会话再点「接着聊」回到同一个工作台对话
+  assert.equal((await api('POST', `/api/agents/${acpAgent.id}/continue`, { sessionId: target.id, cwd: tmp })).convId, r.convId);
+
+  await api('POST', '/api/send', { convId: r.convId, text: '接着说', agentIds: [acpAgent.id] });
+  c = await waitFor(async () => { const x = await conv(r.convId); return (await repliesDone(3)(x)) && x; });
+  assert.match(c.items.at(-1).text, new RegExp(`ACP\\[${target.id}#3\\]`));
+  // 导入的旧记录不能重试
+  await assert.rejects(api('POST', `/api/conversations/${r.convId}/items/${c.items.find((i) => i.imported && i.type === 'reply').id}/retry`), /导入/);
+});
+
+test('讨论走 API 代答，结束后把结论写回软件本体的原生会话', async () => {
+  const other = await api('POST', '/api/agents', { name: 'API乙', type: 'mock', config: { delayMs: 10 } });
+  // 没设「讨论时改用」的软件本体不能直接参加讨论
+  const bare = await api('POST', '/api/agents', { name: '裸ACP', type: 'acp', config: { command: process.execPath, args: [FAKE_ACP] } });
+  await assert.rejects(api('POST', '/api/discussions', { task: 't', hostId: other.id, participantIds: [bare.id] }), /讨论要走 API/);
+
+  const r = await api('POST', '/api/discussions', { task: '定个周计划', hostId: other.id, participantIds: [acpAgent.id], maxRounds: 3 });
+  const d = await waitFor(async () => {
+    const it = (await conv(r.convId)).items.find((i) => i.id === r.itemId);
+    return it.status !== 'running' && it.memos?.length && it.memos.every((m) => m.status !== 'pending') && it;
+  });
+  assert.equal(d.status, 'done');
+  assert.deepEqual(d.via, { [acpAgent.id]: api1.id });
+  const critique = d.steps.find((s) => s.kind === 'critique');
+  assert.equal(critique.agentId, acpAgent.id, '界面上显示原 agent');
+  assert.equal(critique.via, api1.id, '实际由 API 代答');
+  assert.match(critique.text, /结论/);
+  // 只有软件本体收到结论，API 不用
+  assert.deepEqual(d.memos.map((m) => [m.agentId, m.status]), [[acpAgent.id, 'done']]);
+  const c = await conv(r.convId);
+  const sid = c.sessions[acpAgent.id].id;
+  const { messages } = await api('GET', `/api/agents/${acpAgent.id}/session?sid=${sid}&cwd=${encodeURIComponent(tmp)}`);
+  assert.equal(messages.length, 2, '讨论各轮没进原生会话，只进了一条结论');
+  assert.match(messages[0].text, /讨论结论[\s\S]*定个周计划[\s\S]*最终方案/);
+
+  // 不勾「写回」就不发
+  const r2 = await api('POST', '/api/discussions', { task: 'x', hostId: other.id, participantIds: [acpAgent.id], maxRounds: 1, writeBack: false });
+  const d2 = await waitFor(async () => { const it = (await conv(r2.convId)).items.find((i) => i.id === r2.itemId); return it.status !== 'running' && it; });
+  await new Promise((res) => setTimeout(res, 200));
+  assert.deepEqual((await conv(r2.convId)).items.find((i) => i.id === d2.id).memos, []);
+});
+
+test('WhatsApp：只发用户写的那一条，回复进对话；侧栏能看到聊天', async () => {
+  const muse = await api('POST', '/api/agents', { name: 'Muse测试', type: 'whatsapp', config: { to: '+86 138-0000-0000', quietSec: 1 } });
+  const s = await api('POST', '/api/send', { text: '今天练什么', agentIds: [muse.id] });
+  const c = await waitFor(async () => { const x = await conv(s.convId); return (await repliesDone(1)(x)) && x; });
+  assert.equal(c.items.find((i) => i.type === 'reply').text, 'Muse 收到：今天练什么');
+  assert.deepEqual(fakeWa.sent, [{ to: '+86 138-0000-0000', text: '今天练什么' }], '不带系统提示');
+  const { sessions } = await api('GET', `/api/agents/${muse.id}/sessions`);
+  assert.equal(sessions[0].id, 'chat');
+  assert.equal(toJid('+86 138-0000-0000'), '8613800000000@s.whatsapp.net');
+  assert.equal(extractText({ extendedTextMessage: { text: '你好' } }), '你好');
+  assert.equal(extractText({ botInvokeMessage: { message: { conversation: '机器人' } } }), '机器人');
+});
+
+test('同一个软件本体会话不能同时写两条', async () => {
+  const slow = await api('POST', '/api/agents', { name: '慢WA', type: 'whatsapp', config: { to: '1' } });
+  const orig = fakeWa.ask;
+  fakeWa.ask = (to, text) => new Promise((r) => setTimeout(() => r(`慢：${text}`), 400));
+  try {
+    const s = await api('POST', '/api/send', { text: 'a', agentIds: [slow.id] });
+    await assert.rejects(api('POST', '/api/send', { convId: s.convId, text: 'b', agentIds: [slow.id] }), /上一条/);
+    await waitFor(async () => repliesDone(1)(await conv(s.convId)));
+  } finally {
+    fakeWa.ask = orig;
+  }
+});
+
+test('读 dsh 会话文件：标题、只取用户亲手发的话、多步回答合成一条', () => {
+  const home = path.join(tmp, 'dshhome');
+  const dir = path.join(home, 'sessions', '--D-work--', 'session-abc');
+  fs.mkdirSync(dir, { recursive: true });
+  const recs = [
+    { type: 'session', version: 4, id: 'session-abc', createdAt: 1, cwd: 'D:\\work' },
+    { type: 'user/message', time: 2, data: { content: [{ type: 'text', text: '帮我查天气' }], source: { kind: 'user' }, role: 'user' } },
+    { type: 'user/message', time: 2, data: { content: [{ type: 'text', text: '<system-reminder>…' }], source: { kind: 'time-context' }, role: 'user' } },
+    { type: 'session/title', time: 3, data: { title: '查天气' } },
+    { type: 'assistant/message', time: 4, data: { message: { role: 'assistant', content: [{ type: 'reasoning', text: '想想' }, { type: 'tool-call', name: 'x' }] } } },
+    { type: 'assistant/message', time: 5, data: { message: { role: 'assistant', content: [{ type: 'text', text: '晴' }] } } },
+    { type: 'assistant/message', time: 6, data: { message: { role: 'assistant', content: [{ type: 'text', text: '25 度' }] } } },
+  ];
+  fs.writeFileSync(path.join(dir, 'session.v4.jsonl.zstd'), zlib.zstdCompressSync(Buffer.from(recs.map((r) => JSON.stringify(r)).join('\n'))));
+  const list = listDshSessions(home);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].title, '查天气');
+  assert.equal(list[0].cwd, 'D:\\work');
+  assert.deepEqual(readDshSession(home, 'abc'), [
+    { role: 'user', text: '帮我查天气', ts: 2 },
+    { role: 'assistant', text: '晴\n\n25 度', ts: 5 },
+  ]);
+});
+
+test('读 Claude Code 会话文件；参数里带 --resume 和 --remote-control', () => {
+  const prev = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = path.join(tmp, 'claudehome');
+  try {
+    const cwd = path.join(tmp, '工作 区');
+    const dir = projectDir(cwd);
+    assert.ok(dir.endsWith(path.resolve(cwd).replace(/[^A-Za-z0-9]/g, '-')));
+    fs.mkdirSync(dir, { recursive: true });
+    const lines = [
+      { type: 'user', message: { role: 'user', content: '总结一下' }, timestamp: '2026-12-01T00:00:00Z' },
+      { type: 'assistant', message: { content: [{ type: 'text', text: '好的' }, { type: 'tool_use', name: 'Read' }] }, timestamp: '2026-12-01T00:00:01Z' },
+      { type: 'user', message: { content: [{ type: 'tool_result', content: '文件内容' }] } },
+      { type: 'assistant', message: { content: [{ type: 'text', text: '总结如下' }] } },
+      { type: 'ai-title', aiTitle: '总结文件' },
+    ];
+    fs.writeFileSync(path.join(dir, 'aaaa-1111.jsonl'), lines.map((l) => JSON.stringify(l)).join('\n'));
+    const list = listClaudeSessions(cwd);
+    assert.equal(list[0].id, 'aaaa-1111');
+    assert.equal(list[0].title, '总结文件');
+    assert.deepEqual(readClaudeSession(cwd, 'aaaa-1111').map((m) => [m.role, m.text]), [['user', '总结一下'], ['assistant', '好的\n\n总结如下']]);
+  } finally {
+    if (prev === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = prev;
+  }
+  const args = buildArgs({ tools: 'readonly', remoteControl: 'on', rcName: '工作台' }, 'sid-1');
+  assert.deepEqual(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 4), ['--resume', 'sid-1', '--remote-control', '工作台']);
+  assert.ok(!buildArgs({ remoteControl: 'off' }).includes('--remote-control'));
+});

@@ -8,6 +8,11 @@ export function chatSystem(agent) {
   ].join('\n').trim();
 }
 
+// 软件本体新会话的开场说明：只在填了角色设定时才有
+export function nativeSystem(agent) {
+  return agent.persona ? `你的角色设定：\n${agent.persona}` : '';
+}
+
 export function hostSystem(host) {
   return [
     `你是「${host.name}」，正在 AI 工作台里主持一场多位 AI 参与的讨论。`,
@@ -57,6 +62,11 @@ export function revisePrompt(task, draft, critiques, round, notes) {
 
 export function finalPrompt(task, draft, critiques, notes) {
   return `## 用户的任务\n${task}\n${notesBlock(notes)}\n## 当前方案\n${draft}\n\n## 最后一轮成员意见\n${critiquesBlock(critiques)}\n\n讨论已到最大轮数。请输出最终方案：先给出完整的最终方案正文（吸收你认可的意见），然后加一个「## 仍有分歧」小节，列出成员之间没谈拢的点和各方观点；没有分歧就写「无」。`;
+}
+
+// 讨论结束后经日常通道发给每个参与者的一条：只带任务和最终方案，让它记住结论
+export function memoPrompt(task, final) {
+  return `【AI 工作台的讨论结论，请记住】\n刚才在 AI 工作台里，你和其他几个 AI 讨论了下面这个任务，得出了最终方案。以后聊到相关话题时以此为准。不用展开评论，回复「已记下」即可。\n\n## 任务\n${task}\n\n## 最终方案\n${final}`;
 }
 
 // 解析评审结论：agree / object / unknown

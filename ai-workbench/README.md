@@ -6,6 +6,8 @@
 - **并排对比**：勾多个，每人回答一次，左右并排，点「采纳」选一个
 - **讨论（主持模式）**：一个主持人出方案，其他人提意见，最多 N 轮；全员同意或到轮数上限就停，最后列出仍有分歧的点。可以随时插话、停止
 - 并排对比的结果可以一键「让他们讨论一下」，已有回答直接当第 0 轮，不浪费
+- **接软件本体，历史互通**：Claude Code、DeepSeek Harness（dsh）、Antigravity 通过它们自己的程序对话，对话留在各自的历史里；侧栏「各 agent 的历史」能看到它们的旧会话，点「接着聊」就在工作台里续
+- **讨论走 API**：讨论的每一轮用各家 API，不在软件里留一堆会话；结束后可以只把「任务 + 最终方案」发回给每个软件本体，让它们记住结论
 - 设置页里点几下就能增删 agent，不用改代码
 - 每条回复显示花费（填了单价的才算钱，没填显示 token 数）
 - 手机通过 Tailscale 在任何地方都能用
@@ -16,32 +18,39 @@
 
 ## 在 Windows 上安装
 
-1. 安装 [Node.js](https://nodejs.org)（选 LTS 版本，22 或更新）
+1. 安装 [Node.js](https://nodejs.org)（22.15 或更新；读 dsh 的会话文件要用到新版自带的 zstd 解压）
 2. 把这个文件夹放到电脑上，比如 `D:\ai-workbench`
 3. 双击 **`start.bat`**。第一次会自动安装依赖，然后浏览器打开 `http://localhost:8787`
 4. Windows 防火墙问是否允许 Node.js 访问网络时，勾「专用网络」并允许（手机访问需要）
 
 要开机自动启动：把 `start.bat` 的快捷方式放进 `shell:startup` 文件夹（Win+R 输入 `shell:startup`）。
 
-## 配置四个 agent
+## 配置 agent
 
-打开工作台 → 左下角 **⚙ 设置**。第一次启动已经建好四个：
+打开工作台 → 左下角 **⚙ 设置**。第一次启动已经建好 8 个：4 个软件本体（日常聊天用，留历史）+ 4 个 API（讨论用，默认不出现在发消息的勾选里）。
 
 | 名字 | 接入方式 | 你要做的 |
 |---|---|---|
-| Claude | 命令行，调用电脑上的 Claude Code | 确认装好 Claude Code 并登录过（命令行里能运行 `claude`）。**工作目录**填你想让它读的文件夹 |
-| Muse | 命令行，调用 Muse Code（`muse exec`） | 确认装好 Muse Code，并按 Meta 的说明设置好 `META_API_KEY` 环境变量。先在命令行里跑一次 `muse exec --help`，确认参数和这里一致 |
-| Antigravity | Gemini API | 到 Google AI Studio 申请 API Key 填进去；点「拉取模型列表」选最新的 Gemini 模型 |
-| dsh | DeepSeek API | 到 DeepSeek 开放平台申请 API Key 填进去 |
+| Claude | Claude Code（`claude -p`，会话可续），默认开 Remote Control | 装好 Claude Code 并登录（命令行里能运行 `claude`）。**工作目录**填你想让它读的文件夹 |
+| dsh | DeepSeek Harness 的 ACP 模式（`dsh.cmd --profile acp`） | 装好 DeepSeek Harness 桌面版并登录。预设的命令路径是 `D:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`，装在别处就改一下 |
+| Antigravity | Antigravity CLI 的 ACP 模式（`agy acp`） | 装好 Antigravity CLI（`agy`），在终端里运行一次 `agy acp --login` 用谷歌账号登录 |
+| Muse | 你自己的 WhatsApp（工作台当「已关联设备」） | 设置 → **WhatsApp** → 用手机 WhatsApp 扫码；再在 Muse 的设置里填 Muse 的号码 |
+| Claude API / DeepSeek API / Gemini API / Muse API | 各家 API（讨论用） | 申请 API Key 填进去；点「拉取模型列表」选最新的模型 |
 
-每个都可以点 **测试连接** 确认能用。
+每个都可以点 **测试连接** 确认能用。每个软件本体 agent 的设置里有「讨论时用」，指向它讨论时换用的 API agent。
 
-想加别的（Kimi、ChatGPT、Claude API、自己写的程序……）：设置页左下选模板 → 添加 → 填 Key → 保存。
+想加别的（Kimi、ChatGPT、其他支持 ACP 的 agent、自己写的程序……）：设置页左下选模板 → 添加 → 保存。
+
+### 各软件的历史怎么互通
+
+- **dsh**：工作台和桌面版共用 `~/.dsh/sessions`。桌面版建的会话，工作台能列出来、能接着聊；但**工作台新开的会话，桌面版侧栏看不到**（桌面版只列它自己建的会话）。想两边都看到，就在桌面版先开好会话，再到工作台「各 agent 的历史」里点「接着聊」。
+- **Antigravity**：`agy` 命令行的历史和 Antigravity App 是分开的。要看、要续 App 里的对话，在设置页用模板「Antigravity App 的历史」加一个 agent（`agy acp --app-data-dir antigravity`）。**用之前先关掉 Antigravity App**，两边同时写可能冲突。
+- **Claude**：对话在 `~/.claude/projects` 里，开了 Remote Control 的会话可以在 Claude App 的 Code 标签里看到、接着聊（这一点还没实测，见 DESIGN.md）。
+- **Muse**：对话就在你和 Muse 的 WhatsApp 聊天里。注意：用程序登录 WhatsApp 违反它的条款，有封号风险，尽量少发。
 
 ### 关于文件权限
 
-- Claude Code 被限制为**只读**：能读文件、搜索、上网，不能改文件、不能跑命令。改文件的能力会在下一版通过「工作台审批卡片」统一提供。
-- Muse Code 没加 `--yolo`，保留它自己的沙箱和审批。
+- 软件本体类 agent 默认**只读**：能读文件、搜索、上网，不能改文件、不能跑命令（ACP 类在设置里「它要做的操作」可以改）。改文件的能力会在下一版通过「工作台审批卡片」统一提供。
 
 ### 关于花费
 
@@ -63,6 +72,7 @@
 - `data/agents.json`：agent 设置，**包含 API Key**
 - `data/conversations/`：对话记录，每个对话一个文件
 - `data/config.json`：手机访问令牌
+- `data/whatsapp/`：WhatsApp 的登录信息和收发记录（相当于你的 WhatsApp 登录，不要给别人）
 
 备份就是复制这个文件夹。
 
@@ -85,6 +95,8 @@ npm test
 ### 加一种新的接入方式
 
 在 `server/adapters/` 新建一个文件，导出 `{ type, label, description, fields, chat(), listModels?() }`，然后在 `server/adapters/index.js` 里加一行。设置页会根据 `fields` 自动生成表单。参考 `mock.js`（最简单）和 `openai.js`。
+
+软件本体类再加 `native: true`，`chat()` 收到 `session`（上次的 `{ sessionId, cwd }`）、返回新的 `sessionId`；要在侧栏显示历史就再实现 `listSessions()` 和 `readSession()`。参考 `acp.js`。
 
 ### 加一个常用服务的模板
 

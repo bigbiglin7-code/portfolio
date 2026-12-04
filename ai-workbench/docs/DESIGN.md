@@ -10,6 +10,8 @@
 
 **接入 agent**
 
+v0.1 的接法（v0.2 改成下面「历史记录互通」里的方式）：
+
 | 名字 | 接入方式 |
 |---|---|
 | Claude | 软件本体 Claude Code（命令行） |
@@ -17,7 +19,7 @@
 | Antigravity | Gemini API |
 | dsh | DeepSeek API |
 
-- 每个 agent 都接在同一个插件口上，目前有三种类型：OpenAI 兼容 API、Claude API、命令行（另有一个测试用假 agent）。
+- 每个 agent 都接在同一个插件口上，目前的类型：OpenAI 兼容 API、Claude API、ACP、Claude Code、WhatsApp、命令行（另有一个测试用假 agent）。
 - 在设置页点几下就能增删 agent，不用改代码。
 
 **发消息**
@@ -47,8 +49,8 @@
 | Agent | 接入方式 | 历史 | 已知限制 |
 |---|---|---|---|
 | Claude | 本机 Claude Code，会话开启 Remote Control | 工作台的 Claude 对话出现在 Claude App 的 **Code 标签**（手机、电脑），能看能续 | 不在普通聊天列表；电脑和工作台要开着。以前 claude.ai 普通聊天只能「导出数据」后导入工作台只读查看 |
-| dsh | DeepSeek Harness 的 ACP 模式 `dsh --profile acp` | 默认与桌面版共用 `$DSH_HOME/sessions`；`session/list` 列出、`session/resume` 续聊 | 要在电脑上确认桌面版用的是同一个 `DSH_HOME`；同一会话不能两边同时写 |
-| Antigravity | Antigravity CLI 的 ACP 模式 `agy acp` | 命令行历史按文件夹存，`session/load` / `session/resume` 续聊 | 桌面版（App）与命令行历史分开：先用 agy 的导入功能把 App 旧对话复制进命令行，之后以命令行为准。谷歌条款对第三方程序驱动 agy 的态度不明确，用户已知悉 |
+| dsh | DeepSeek Harness 的 ACP 模式 `dsh --profile acp` | 默认与桌面版共用 `$DSH_HOME/sessions`；`session/list` 列出、`session/resume` 续聊 | 同一会话不能两边同时写；工作台新开的会话桌面版侧栏不显示（见下面实测结果） |
+| Antigravity | Antigravity CLI 的 ACP 模式 `agy acp` | 命令行历史按文件夹存，`session/load` / `session/resume` 续聊 | 桌面版（App）与命令行历史分开：另用 `agy acp --app-data-dir antigravity` 直接接 App 的数据（要先关 App）。谷歌条款对第三方程序驱动 agy 的态度不明确，用户已知悉 |
 | Muse | 用户自己的 WhatsApp，工作台作为「已关联设备」给 Muse 发消息 | 对话留在用户与 Muse 的 WhatsApp 聊天里 | 违反 WhatsApp 自动化条款，有封号风险，用户已选择接受；尽量少发消息。备选：Muse Connectors（让 Muse 读写工作台，只能 Muse 发起） |
 
 **两条通道**
@@ -61,11 +63,31 @@
 
 **新增的插件口**：「ACP」接入类型（标准 Agent Client Protocol，dsh、agy 共用，以后其他支持 ACP 的 agent 也能直接接）、「Claude Code + Remote Control」、「WhatsApp」。
 
-**需要在用户电脑上实测**
-1. dsh 桌面版与 ACP 模式是否共用同一份会话
-2. agy acp 的会话列表、续聊、旧对话导入
-3. 工作台驱动的 Claude Code 会话开启 Remote Control 后，能否同时在 Claude App 里看到、接上
-4. WhatsApp 关联设备登录、给 Muse 发消息和收回复
+**在用户电脑上实测的结果（2026-12-04）**
+
+为了少在各软件里留测试对话，每项只发了用户同意的条数（dsh 1 条，agy 2 条，WhatsApp 0 条）。
+
+1. **dsh 桌面版与 ACP 是否共用会话：部分成立。**
+   - 已验证：ACP 模式和桌面版读写同一个 `~/.dsh/sessions`。`session/list` 能列出桌面版建的会话；工作台用 `session/resume` 接着桌面版的会话聊可以；工作台新开的会话也写进了这个目录。
+   - 已验证（反方向不通）：**桌面版侧栏只显示它自己登记过的会话**。登记表在 `~/.dsh/storages/workspace.json`（每个工作区一个 `sessionIds` 列表），ACP 或命令行新建的会话不会登记，所以就算把对应文件夹加成工作区也看不到（实测加了 `D:\dsh-workspace` 后，侧栏只有一个「新会话」）。工作台不去改这个文件，因为桌面版运行时会覆盖它。
+   - 未验证：工作台续了桌面版的旧会话以后，桌面版打开这个会话能不能看到新增的那几条。
+   - 另外：新会话默认走 `deepseek-official`，要 API Key；要用桌面版登录的账号，得设置会话选项 `model=["deepseek-account","deepseek-flash"]`（预设里已经写好）。dsh 的 ACP 不支持 `session/load`，所以工作台直接读会话文件（zstd 压缩的 jsonl）来显示历史。
+2. **agy acp：列表、续聊、读历史都可以；没有官方「导入」命令。**
+   - 已验证：`session/new` → `session/list`（`agy` 命令行自己的列表里也看得到）→ `session/resume` 续聊 → `session/load` 读出完整历史。agy 1.5.23 装在 `D:\agy`。
+   - App 旧对话：agy 没有导入命令，但 `agy acp --app-data-dir antigravity` 可以直接读写 App 的数据目录（`~/.gemini/antigravity`）。实测在 App 关闭时列出了 App 里的 32 个对话，并读出了内容。读的时候 agy 会在 App 目录里写一些缓存和日志（测试前已备份到 `D:\backup\antigravity-app-data-20261204`）。所以不复制数据，改成多一个预设「Antigravity App 的历史」直接接 App 的数据；用前要关掉 App。
+   - 未验证：在工作台里续了 App 的旧对话以后，再打开 App 能不能看到新的消息。
+   - agy 返回的工作目录有时是 URL 形式（`/d%3A/...`），工作台会转回 `D:\...` 再显示和续聊。
+3. **Claude Code + Remote Control：没能验证。** 本机 Claude Code 登录的账号显示「account is on hold」，调用直接失败，需要用户先在 claude.ai 处理账号状态。适配器按文档实现（`claude -p --output-format json --resume <id>`，默认加 `--remote-control <名字>`）；官方文档只写了交互模式下的 `--remote-control`，`-p` 模式下是否生效、会话能否出现在 Claude App 的 Code 标签都还没验证。不生效的话，可以在设置里把 Remote Control 关掉，改用 `claude remote-control` 服务模式。
+4. **WhatsApp：没能验证。** 代码已写好（Baileys 关联设备，扫码、收发、断线重连），只用假的 WhatsApp 跑过自动测试。等用户扫码、填好 Muse 的号码后再测，测之前先问用户。
+
+**v0.2 已实现**
+- [x] 「ACP」接入类型：dsh、agy 共用；会话选项、权限策略（默认只读：读文件、搜索放行，改文件、跑命令拒绝）、会话丢了自动新开
+- [x] 「Claude Code」接入类型：会话续接、只读工具、Remote Control 开关；历史从 `~/.claude/projects` 读
+- [x] 「WhatsApp」接入类型和设置页的扫码登录
+- [x] 一个工作台对话里每个原生 agent 对应自己的会话；同一个 agent 正在回答时不会并发再发一条
+- [x] 侧栏「各 agent 的历史」：列出原生会话、只读预览、「接着聊」
+- [x] 讨论走各家 API（agent 设置里的「讨论时用」），结束后可选把「任务 + 最终方案」发回每个参与的软件本体
+- [x] 第一次启动建 8 个 agent：4 个软件本体 + 4 个讨论用 API
 
 ## 第一版（v0.1，本次完成）
 

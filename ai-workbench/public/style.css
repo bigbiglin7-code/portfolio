@@ -265,3 +265,25 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; }
   .grid2 .help { grid-column: 1; }
   dialog.wide { width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; }
 }
+
+/* ---------- v0.2：各 agent 的历史、WhatsApp、讨论写回 ---------- */
+.side-tabs { display: flex; gap: 4px; padding: 0 10px 8px; }
+.side-tab { flex: 1; border: 1px solid var(--line); background: none; border-radius: 8px; padding: 5px 0; font-size: 13px; cursor: pointer; color: var(--muted); }
+.side-tab.active { background: var(--panel); color: var(--ink); box-shadow: var(--shadow); }
+#native-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+#native-pane[hidden], #conv-list[hidden], #composer[hidden] { display: none; }
+.native-head { display: flex; gap: 6px; padding: 0 10px 8px; }
+.native-head select { flex: 1; min-width: 0; padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+#native-list { flex: 1; overflow-y: auto; padding: 0 6px; }
+.conv-item.native .conv-title small { display: block; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.conv-title .dot { margin-right: 4px; }
+.preview-head .banner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: var(--radius); background: var(--panel); }
+.preview-head .banner small { color: var(--muted); flex-basis: 100%; order: 3; word-break: break-all; }
+.preview-head .banner .btn { margin-left: auto; }
+.memos { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; font-size: 13px; }
+.memo { padding: 2px 8px; border-radius: 999px; background: rgba(127, 127, 127, .12); }
+.memo.done { color: var(--good); }
+.memo.error, .memo.skipped { color: var(--bad); }
+.wa-qr { display: block; width: 260px; max-width: 100%; margin: 8px 0; background: #fff; padding: 6px; border-radius: 8px; }
+label.inline { display: flex; align-items: flex-start; gap: 6px; font-size: 14px; }
+.error.pad { padding: 12px; }

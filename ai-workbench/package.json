@@ -1,6 +1,6 @@
 {
   "name": "ai-workbench",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "把多个 AI agent 放在同一个界面：单发、并排对比、多 agent 讨论",
   "type": "module",
@@ -10,9 +10,13 @@
     "test": "node --test test/*.test.js"
   },
   "engines": {
-    "node": ">=20.3"
+    "node": ">=22.15"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0"
+  },
+  "optionalDependencies": {
+    "@whiskeysockets/baileys": "^7.0.1",
+    "qrcode": "^1.5.4"
   }
 }

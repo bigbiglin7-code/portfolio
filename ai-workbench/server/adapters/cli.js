@@ -1,10 +1,6 @@
 // 命令行 agent：直接调用电脑上装好的软件本体（Claude Code、Muse Code……）
-import { spawn } from 'node:child_process';
-import fs from 'node:fs';
-import path from 'node:path';
 import { TIMEOUT_FIELD } from './common.js';
-
-const IS_WIN = process.platform === 'win32';
+import { spawnCommand, killTree, notFoundError, looksLikeNotFound } from '../proc.js';
 
 export default {
   type: 'cli',
@@ -79,18 +75,16 @@ function parseLastJson(stdout) {
 }
 
 function errorText(cmd, code, stderr, stdout) {
+  if (looksLikeNotFound(`${stderr}\n${stdout}`)) return notFoundError(cmd).message;
   const tail = (stderr || stdout || '').trim().slice(-600);
   return `${cmd} 退出码 ${code}${tail ? `：${tail}` : ''}`;
 }
 
-function run(command, args, { cwd, stdin, signal }) {
+export function run(command, args, { cwd, stdin, signal, env }) {
   return new Promise((resolve, reject) => {
-    if (cwd && !fs.existsSync(cwd)) return reject(new Error(`工作目录不存在：${cwd}`));
-    const { file, shell } = IS_WIN ? resolveWindows(command) : { file: command, shell: false };
-    const finalArgs = shell ? args.map(winQuote) : args;
     let child;
     try {
-      child = spawn(file, finalArgs, { cwd, shell, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      child = spawnCommand(command, args, { cwd, env });
     } catch (e) {
       return reject(e);
     }
@@ -102,7 +96,7 @@ function run(command, args, { cwd, stdin, signal }) {
     signal?.addEventListener('abort', onAbort, { once: true });
     child.on('error', (e) => {
       signal?.removeEventListener('abort', onAbort);
-      reject(e.code === 'ENOENT' ? new Error(`找不到命令「${command}」，确认它已安装并在 PATH 里`) : e);
+      reject(e.code === 'ENOENT' ? notFoundError(command) : e);
     });
     child.on('close', (code) => {
       signal?.removeEventListener('abort', onAbort);
@@ -113,35 +107,4 @@ function run(command, args, { cwd, stdin, signal }) {
     if (stdin != null) child.stdin.end(stdin, 'utf8');
     else child.stdin.end();
   });
-}
-
-function killTree(child) {
-  if (child.exitCode != null) return;
-  if (IS_WIN) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
-  else child.kill('SIGTERM');
-}
-
-// Windows：找到真实文件。.exe 直接运行；.cmd/.bat（npm 装的命令）只能经 cmd.exe 运行
-function resolveWindows(command) {
-  const exts = (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
-  const candidates = /[\\/]/.test(command)
-    ? [command]
-    : (process.env.PATH || '').split(';').filter(Boolean).map((d) => path.join(d, command));
-  for (const base of candidates) {
-    for (const ext of ['', ...exts]) {
-      const full = base + ext;
-      if (ext === '' && !path.extname(base)) continue;
-      if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-        return { file: full, shell: !/\.(exe|com)$/i.test(full) };
-      }
-    }
-  }
-  return { file: command, shell: true };
-}
-
-// cmd.exe 下的参数转义。换行无法经 cmd 传递，替换为空格（所以长消息推荐用标准输入）
-function winQuote(a) {
-  if (/^[\w\-.,:\/\\=@+]+$/.test(a)) return a;
-  const s = a.replace(/\r?\n/g, ' ').replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1');
-  return `"${s}"`;
 }

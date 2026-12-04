@@ -26,11 +26,12 @@ export class AgentRegistry {
 
   // 发给前端的版本：Key 只露最后 4 位
   publicView(agent) {
+    const adapter = getAdapter(agent.type);
     const config = { ...agent.config };
-    for (const f of getAdapter(agent.type)?.fields ?? []) {
+    for (const f of adapter?.fields ?? []) {
       if (f.type === 'secret') config[f.key] = config[f.key] ? MASK + String(config[f.key]).slice(-4) : '';
     }
-    return { ...agent, config };
+    return { discussVia: '', discussOnly: false, ...agent, config, native: !!adapter?.native, hasHistory: typeof adapter?.listSessions === 'function' };
   }
 
   publicList() {
@@ -59,6 +60,10 @@ export class AgentRegistry {
       color: /^#[0-9a-f]{3,8}$/i.test(input.color ?? '') ? input.color : '#888888',
       description: String(input.description ?? '').trim(),
       persona: String(input.persona ?? '').trim(),
+      // 讨论时改用哪个 agent（软件本体讨论要走 API，不在软件里留会话）
+      discussVia: ID_RE.test(input.discussVia ?? '') ? input.discussVia : '',
+      // 只在讨论中使用：不出现在发消息的勾选里
+      discussOnly: input.discussOnly === true,
       config,
     };
   }
@@ -105,7 +110,8 @@ export function fromPreset(preset) {
   const id = preset.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || preset.id;
   return {
     id, name: preset.name, type: preset.type, enabled: true, color: preset.color,
-    description: preset.description ?? '', persona: '', config,
+    description: preset.description ?? '', persona: '',
+    discussVia: preset.discussVia ?? '', discussOnly: preset.discussOnly === true, config,
   };
 }
 
