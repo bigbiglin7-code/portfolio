@@ -1,0 +1,224 @@
+// AI 工作台服务端入口
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { Store, ID_RE } from './store.js';
+import { AgentRegistry } from './agents.js';
+import { Orchestrator, httpError } from './orchestrator.js';
+import { getAdapter, listAdapterTypes } from './adapters/index.js';
+import { PRESETS } from './presets.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PUBLIC_DIR = path.join(ROOT, 'public');
+const PORT = Number(process.env.PORT) || 8787;
+const HOST = process.env.HOST || '0.0.0.0';
+const DATA_DIR = process.env.WORKBENCH_DATA || path.join(ROOT, 'data');
+
+// ---------- 实时推送（SSE） ----------
+class EventHub {
+  clients = new Set();
+  add(res) {
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    res.write('retry: 3000\n\n');
+    this.clients.add(res);
+    res.on('close', () => this.clients.delete(res));
+  }
+  broadcast(obj) {
+    const line = `data: ${JSON.stringify(obj)}\n\n`;
+    for (const res of this.clients) res.write(line);
+  }
+}
+
+export function createServer({ dataDir = DATA_DIR } = {}) {
+  const store = new Store(dataDir);
+  const config = store.loadConfig();
+  const agents = new AgentRegistry(store);
+  const events = new EventHub();
+  const orch = new Orchestrator({ store, agents, events });
+  const heartbeat = setInterval(() => { for (const r of events.clients) r.write(': ping\n\n'); }, 25000);
+  heartbeat.unref();
+
+  const broadcastAgents = () => events.broadcast({ type: 'agents', agents: agents.publicList() });
+
+  // ---------- 路由 ----------
+  const routes = [];
+  const route = (method, pattern, handler) => routes.push({ method, re: new RegExp(`^${pattern}$`), handler });
+
+  route('GET', '/api/state', () => ({
+    agents: agents.publicList(),
+    adapterTypes: listAdapterTypes(),
+    presets: PRESETS,
+    conversations: orch.summaries(),
+  }));
+
+  route('GET', '/api/conversations/(\\w+)', ({ params }) => orch.get(params[0]));
+  route('PATCH', '/api/conversations/(\\w+)', ({ params, body }) => { orch.rename(params[0], body.title); return { ok: true }; });
+  route('DELETE', '/api/conversations/(\\w+)', ({ params }) => { orch.delete(params[0]); return { ok: true }; });
+
+  route('POST', '/api/send', ({ body }) => orch.send(body));
+  route('POST', '/api/conversations/(\\w+)/items/(\\w+)/retry', ({ params }) => { orch.retry(params[0], params[1]); return { ok: true }; });
+  route('POST', '/api/conversations/(\\w+)/items/(\\w+)/adopt', ({ params }) => { orch.adopt(params[0], params[1]); return { ok: true }; });
+  route('POST', '/api/conversations/(\\w+)/items/(\\w+)/cancel', ({ params }) => { orch.cancel(params[0], params[1]); return { ok: true }; });
+  route('POST', '/api/conversations/(\\w+)/items/(\\w+)/note', ({ params, body }) => { orch.addNote(params[0], params[1], body.text); return { ok: true }; });
+  route('POST', '/api/discussions', ({ body }) => orch.startDiscussion(body));
+
+  route('POST', '/api/agents', ({ body }) => { const a = agents.save(body); broadcastAgents(); return agents.publicView(a); });
+  route('DELETE', '/api/agents/([\\w-]+)', ({ params }) => { agents.remove(params[0]); broadcastAgents(); return { ok: true }; });
+  route('POST', '/api/agents/reorder', ({ body }) => { agents.reorder(body.ids ?? []); broadcastAgents(); return { ok: true }; });
+  route('POST', '/api/agents/test', async ({ body }) => {
+    const draft = agents.resolveDraft(body);
+    const r = await orch.call(draft, '', [{ role: 'user', content: '这是一条连接测试，请只回复：连接成功' }]);
+    return { text: r.text.slice(0, 500), ms: r.ms, costUsd: r.costUsd };
+  });
+  route('POST', '/api/agents/models', async ({ body }) => {
+    const draft = agents.resolveDraft({ ...body, name: body.name || 'x', config: { ...body.config, model: body.config?.model || 'x', baseUrl: body.config?.baseUrl || '' } });
+    const adapter = getAdapter(draft.type);
+    if (!adapter.listModels) throw httpError(400, '这种类型不支持拉取模型列表');
+    return { models: await adapter.listModels({ config: draft.config, signal: AbortSignal.timeout(20000) }) };
+  });
+
+  route('GET', '/api/access', ({ req }) => ({ links: accessLinks(config.accessToken, req) }));
+
+  // ---------- 请求处理 ----------
+  async function handle(req, res) {
+    const url = new URL(req.url, 'http://x');
+
+    // 访问控制：本机直接放行；其他设备（手机、Tailscale）要带一次 ?token=，之后靠 cookie
+    if (!isLoopback(req)) {
+      const q = url.searchParams.get('token');
+      if (q && safeEqual(q, config.accessToken)) {
+        res.writeHead(302, {
+          'set-cookie': `wb_token=${config.accessToken}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`,
+          location: url.pathname,
+        });
+        return res.end();
+      }
+      if (!safeEqual(cookie(req, 'wb_token') ?? '', config.accessToken)) {
+        res.writeHead(401, { 'content-type': 'text/html; charset=utf-8' });
+        return res.end('<meta name="viewport" content="width=device-width"><p style="font:16px sans-serif;padding:2em">需要访问链接。请在电脑上打开工作台 → 设置 → 手机访问，复制带 token 的链接。</p>');
+      }
+    }
+
+    if (url.pathname === '/api/events') return events.add(res);
+
+    if (url.pathname.startsWith('/api/')) {
+      // 防跨站：写操作要求同源
+      if (req.method !== 'GET' && req.headers['x-requested-with'] !== 'workbench') {
+        return sendJson(res, 403, { error: '请求来源不对' });
+      }
+      const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
+      if (!r) return sendJson(res, 404, { error: '没有这个接口' });
+      const params = url.pathname.match(r.re).slice(1);
+      if (params.some((p) => !ID_RE.test(p))) return sendJson(res, 400, { error: '非法参数' });
+      try {
+        const body = req.method === 'GET' ? {} : await readBody(req);
+        const out = await r.handler({ req, params, body });
+        return sendJson(res, 200, out ?? { ok: true });
+      } catch (e) {
+        return sendJson(res, e.status ?? (e instanceof SyntaxError ? 400 : 500), { error: e.message });
+      }
+    }
+
+    return serveStatic(url.pathname, res);
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      console.error(e);
+      if (!res.headersSent) sendJson(res, 500, { error: e.message });
+    });
+  });
+  return { server, config, store, agents, orch };
+}
+
+// ---------- 小工具 ----------
+
+function isLoopback(req) {
+  const a = req.socket.remoteAddress ?? '';
+  return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+}
+
+function safeEqual(a, b) {
+  const x = Buffer.from(String(a));
+  const y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+function cookie(req, name) {
+  const m = (req.headers.cookie ?? '').match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 2 * 1024 * 1024) { reject(httpError(413, '内容太大')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      try { resolve(raw ? JSON.parse(raw) : {}); } catch (e) { reject(e); }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, status, obj) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(obj));
+}
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+
+function serveStatic(pathname, res) {
+  const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname).replace(/^\/+/, '');
+  const file = path.resolve(PUBLIC_DIR, rel);
+  if (!file.startsWith(PUBLIC_DIR + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    return res.end('Not found');
+  }
+  res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
+  fs.createReadStream(file).pipe(res);
+}
+
+export function lanAddresses() {
+  const out = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    for (const a of list ?? []) {
+      if (a.family !== 'IPv4' || a.internal) continue;
+      const tailscale = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.address) || /tailscale/i.test(name);
+      out.push({ address: a.address, label: tailscale ? 'Tailscale（外出时用）' : `局域网 ${name}` });
+    }
+  }
+  return out.sort((a, b) => (b.label.startsWith('Tailscale') ? 1 : 0) - (a.label.startsWith('Tailscale') ? 1 : 0));
+}
+
+function accessLinks(token, req) {
+  const port = req.socket.localPort;
+  return lanAddresses().map((a) => ({ label: a.label, url: `http://${a.address}:${port}/?token=${token}` }));
+}
+
+// 直接运行时启动
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const { server, config } = createServer();
+  server.listen(PORT, HOST, () => {
+    console.log(`\nAI 工作台已启动：http://localhost:${PORT}`);
+    const links = lanAddresses();
+    if (links.length) {
+      console.log('\n手机访问（第一次打开要用带 token 的链接）：');
+      for (const l of links) console.log(`  ${l.label}: http://${l.address}:${PORT}/?token=${config.accessToken}`);
+    }
+    console.log('\n按 Ctrl+C 停止。\n');
+  });
+  server.on('error', (e) => {
+    if (e.code === 'EADDRINUSE') console.error(`端口 ${PORT} 被占用。可能工作台已经在运行了，或者设置环境变量 PORT 换一个端口。`);
+    else console.error(e);
+    process.exit(1);
+  });
+}

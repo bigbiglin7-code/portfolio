@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f6f5f2">
+  <title>AI 工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23222'/><circle cx='11' cy='13' r='3' fill='%23fff'/><circle cx='21' cy='13' r='3' fill='%23fff'/><circle cx='16' cy='22' r='3' fill='%23fff'/></svg>">
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="side-head">
+        <span class="brand">AI 工作台</span>
+        <button id="btn-new" class="btn small">＋ 新对话</button>
+      </div>
+      <nav id="conv-list" aria-label="对话列表"></nav>
+      <div class="side-foot">
+        <button id="btn-settings" class="btn ghost">⚙ 设置</button>
+      </div>
+    </aside>
+    <div id="scrim"></div>
+
+    <main id="main">
+      <header id="topbar">
+        <button id="btn-menu" class="btn ghost icon" aria-label="打开对话列表">☰</button>
+        <h1 id="conv-title">新对话</h1>
+        <span id="conn" class="conn" title="与工作台的连接"></span>
+      </header>
+
+      <section id="messages" aria-live="polite">
+        <div id="empty" class="empty">
+          <h2>想让谁来做？</h2>
+          <p>在下面勾选 agent：选 <b>1 个</b>是单发，选<b>多个</b>是并排对比（每人答一次，互相看不到）。<br>想让它们互相讨论、磨出一个大家都认可的方案，点<b>「发起讨论」</b>。</p>
+        </div>
+      </section>
+
+      <footer id="composer">
+        <div id="agent-chips" role="group" aria-label="发给谁"></div>
+        <div class="compose-row">
+          <textarea id="input" rows="2" placeholder="写点什么… （Ctrl+Enter 发送）"></textarea>
+          <div class="compose-btns">
+            <button id="btn-send" class="btn primary">发送</button>
+            <button id="btn-discuss" class="btn">发起讨论</button>
+          </div>
+        </div>
+        <div id="compose-hint" class="hint"></div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- 发起讨论 -->
+  <dialog id="dlg-discuss">
+    <form method="dialog" id="form-discuss">
+      <h3>发起讨论</h3>
+      <label>讨论方式
+        <select name="mode">
+          <option value="host">主持：一个出方案，其他人提意见</option>
+          <option value="roundtable" disabled>圆桌：轮流发言（下一版）</option>
+          <option value="split" disabled>分工：各写一部分（下一版）</option>
+        </select>
+      </label>
+      <label>任务<textarea name="task" rows="4" required></textarea></label>
+      <label>主持人<select name="host"></select></label>
+      <fieldset><legend>参与成员</legend><div id="discuss-members" class="checks"></div></fieldset>
+      <label>最多几轮<input type="number" name="rounds" min="1" max="5" value="3"></label>
+      <p class="hint">每轮：成员评审 → 全员同意就结束，否则主持人修改。到最大轮数后主持人出最终版，并列出仍有分歧的点。</p>
+      <div class="dlg-btns">
+        <button value="cancel" class="btn ghost" formnovalidate>取消</button>
+        <button value="ok" class="btn primary">开始</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 设置 -->
+  <dialog id="dlg-settings" class="wide">
+    <div class="settings">
+      <div class="settings-head">
+        <h3>设置</h3>
+        <button class="btn ghost icon" data-close aria-label="关闭">✕</button>
+      </div>
+      <div class="tabs">
+        <button class="tab active" data-tab="agents">Agent</button>
+        <button class="tab" data-tab="access">手机访问</button>
+      </div>
+      <div class="tab-body" data-tab-body="agents">
+        <div class="agents-pane">
+          <div>
+            <ul id="agent-list"></ul>
+            <div class="add-row">
+              <select id="preset-select"></select>
+              <button id="btn-add-agent" class="btn small">添加</button>
+            </div>
+          </div>
+          <form id="agent-form" autocomplete="off"></form>
+        </div>
+      </div>
+      <div class="tab-body hidden" data-tab-body="access">
+        <p>手机和电脑在同一个 Wi-Fi，或者都装了 Tailscale 时，用手机浏览器打开下面的链接。第一次打开后会记住，以后直接访问地址即可。</p>
+        <p class="warn">链接里带着访问令牌，不要发给别人。</p>
+        <ul id="access-links"></ul>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast" role="status"></div>
+  <script src="/md.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
