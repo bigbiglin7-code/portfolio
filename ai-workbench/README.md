@@ -34,7 +34,7 @@
 | Claude | Claude Code（`claude -p`，会话可续），可一键转到 Claude App 里接着聊 | 装好 Claude Code 并登录（命令行里能运行 `claude`）。**工作目录**填你想让它读的文件夹 |
 | dsh | DeepSeek Harness 的 ACP 模式（`dsh.cmd --profile acp`） | 装好 DeepSeek Harness 桌面版并登录。预设的命令路径是 `D:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`，装在别处就改一下 |
 | Antigravity | Antigravity CLI 的 ACP 模式（`agy acp`） | 装好 Antigravity CLI（`agy`），在终端里运行一次 `agy acp --login` 用谷歌账号登录 |
-| Muse | 你自己的 WhatsApp（工作台当「已关联设备」） | 设置 → **WhatsApp** → 用手机 WhatsApp 扫码；再在 Muse 的设置里填 Muse 的号码 |
+| Muse | 你自己的 WhatsApp（工作台当「已关联设备」，通过 `tools/wa-bridge` 小程序连接） | 先编译一次桥接程序（见下面「WhatsApp 桥接程序」），再到 设置 → **WhatsApp** → 用手机 WhatsApp 扫码。Muse 的对象已经填好 `muse` |
 | Claude API / DeepSeek API / Gemini API / Muse API | 各家 API（讨论用） | 申请 API Key 填进去；点「拉取模型列表」选最新的模型 |
 
 每个都可以点 **测试连接** 确认能用。每个软件本体 agent 的设置里有「讨论时用」，指向它讨论时换用的 API agent。
@@ -46,7 +46,20 @@
 - **dsh**：工作台和桌面版共用 `~/.dsh/sessions`。桌面版建的会话，工作台能列出来、能接着聊；但**工作台新开的会话，桌面版侧栏看不到**（桌面版只列它自己建的会话）。想两边都看到，就在桌面版先开好会话，再到工作台「各 agent 的历史」里点「接着聊」。
 - **Antigravity**：`agy` 命令行的历史和 Antigravity App 是分开的。要看、要续 App 里的对话，在设置页用模板「Antigravity App 的历史」加一个 agent（`agy acp --app-data-dir antigravity`）。**用之前先关掉 Antigravity App**，两边同时写可能冲突。
 - **Claude**：对话在 `~/.claude/projects` 里，终端里 `claude --resume` 能接上。想在手机或 Claude App 里接着聊：点对话顶栏（或历史预览里）的 **在 Claude App 里接着聊**，电脑上会开一个 Claude Code 窗口，这个会话就出现在 Claude App 的 **Code 标签**里。窗口开着时工作台暂停往这个会话里发，聊完关掉窗口就行。需要 claude.ai 的订阅账号登录 Claude Code。
-- **Muse**：对话就在你和 Muse 的 WhatsApp 聊天里。注意：用程序登录 WhatsApp 违反它的条款，有封号风险，尽量少发。
+- **Muse**：对话就在你和 Muse 的 WhatsApp 聊天里，手机上也看得到。注意：用程序登录 WhatsApp 违反它的条款，有封号风险，尽量少发。
+
+### WhatsApp 桥接程序
+
+WhatsApp 里的 Muse 是官方机器人，发给它、收它的回复都多一层加密，只有 Go 的 [whatsmeow](https://github.com/tulir/whatsmeow) 库支持，所以工作台通过一个 Go 写的小程序连 WhatsApp。第一次用要编译一次：
+
+1. 装 [Go](https://go.dev/dl/)（1.26 或更新；可以下载 zip 解压到 `D:\Go`，不用安装）
+2. 在 `tools\wa-bridge` 文件夹里运行（依赖和缓存放 D 盘）：
+
+```powershell
+$env:GOPATH='D:\Go\gopath'; $env:GOCACHE='D:\Go\cache'; D:\Go\bin\go.exe build -o wa-bridge.exe .
+```
+
+得到 `tools\wa-bridge\wa-bridge.exe`，工作台会自动用它（放在别处就设环境变量 `WHATSAPP_BRIDGE`）。国内要开代理，默认用 `HTTPS_PROXY`。
 
 ### 关于文件权限
 
@@ -72,7 +85,7 @@
 - `data/agents.json`：agent 设置，**包含 API Key**
 - `data/conversations/`：对话记录，每个对话一个文件
 - `data/config.json`：手机访问令牌
-- `data/whatsapp/`：WhatsApp 的登录信息和收发记录（相当于你的 WhatsApp 登录，不要给别人）
+- `data/whatsapp/`：WhatsApp 的登录信息（`wa.db`）和收发记录（相当于你的 WhatsApp 登录，不要给别人）
 
 备份就是复制这个文件夹。
 
@@ -90,7 +103,7 @@ npm start
 npm test
 ```
 
-环境变量：`PORT`（默认 8787）、`HOST`（默认 0.0.0.0）、`WORKBENCH_DATA`（数据目录）、`WHATSAPP_PROXY`（WhatsApp 走的代理，默认用 `HTTPS_PROXY`；国内直连不通，要开代理）、`WHATSAPP_DEBUG=1`（WhatsApp 详细日志，排查用）。
+环境变量：`PORT`（默认 8787）、`HOST`（默认 0.0.0.0）、`WORKBENCH_DATA`（数据目录）、`WHATSAPP_PROXY`（WhatsApp 走的代理，默认用 `HTTPS_PROXY`；国内直连不通，要开代理）、`WHATSAPP_BRIDGE`（桥接程序的位置）、`WHATSAPP_DEBUG=1`（WhatsApp 详细日志写进 `data/whatsapp/debug.log`，里面有消息内容，排查完删掉）。
 
 ### 加一种新的接入方式
 

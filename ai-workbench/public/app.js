@@ -825,7 +825,7 @@
     if (['off', 'logged-out', 'error'].includes(w.status)) btns.push(`<button class="btn primary" data-wa="connect">${w.linked ? '重新连接' : '开始关联（显示二维码）'}</button>`);
     if (w.linked || w.status === 'open') btns.push('<button class="btn danger" data-wa="logout">退出关联</button>');
     parts.push(`<div class="form-btns">${btns.join('')}</div>`);
-    parts.push('<p class="hint">关联后，在下面「最近的聊天」里找到 Muse，点「设为…的对话」；也可以到「Agent」里直接填号码。</p>');
+    parts.push('<p class="hint">关联后就能直接给 Muse 发（它的对象已填好 muse）。想发给别的联系人：在下面「最近的聊天」里点「设为…的对话」，或到「Agent」里填号码。</p>');
     if (w.linked) {
       const waAgents = S.agents.filter((a) => a.type === 'whatsapp');
       const chats = S.waChats ?? [];

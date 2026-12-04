@@ -12,7 +12,7 @@ import { pickPermission, normalizeCwd } from '../server/adapters/acp.js';
 import { buildArgs, remoteArgs } from '../server/adapters/claude-code.js';
 import { listDshSessions, readDshSession } from '../server/history/dsh-files.js';
 import { listClaudeSessions, readClaudeSession, projectDir } from '../server/history/claude-files.js';
-import { extractText, toJid, WhatsAppLink, proxyUrl } from '../server/whatsapp.js';
+import { extractText, toJid, WhatsAppLink, proxyUrl, MUSE_JID } from '../server/whatsapp.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-native-'));
 const FAKE_ACP = path.join(tmp, 'fake-acp.mjs');
@@ -349,4 +349,62 @@ test('WhatsApp：最近的聊天（选 Muse 的对话用）和代理设置', () 
   assert.equal(proxyUrl({ HTTPS_PROXY: 'http://127.0.0.1:7897' }), 'http://127.0.0.1:7897');
   assert.equal(proxyUrl({ WHATSAPP_PROXY: 'off', HTTPS_PROXY: 'http://x' }), null);
   assert.equal(proxyUrl({}), null);
+});
+
+test('WhatsApp 桥接：Muse 边写边改的回复合成一条，发完等到最终稿就返回', async () => {
+  const dir = fs.mkdtempSync(path.join(tmp, 'wab-'));
+  const wa = new WhatsAppLink(dir, { bridge: path.join(dir, 'missing.exe') });
+  await assert.rejects(wa.connect(), /go build/);
+  assert.equal(toJid('Muse'), MUSE_JID);
+
+  await wa.handleBridgeEvent({ type: 'connected', me: '85200000000@s.whatsapp.net', lid: '205@lid' });
+  assert.equal(wa.linked(), true);
+  assert.equal(wa.publicState().status, 'open');
+
+  // 假的桥接程序：收到 send 就回结果，然后 Muse 分三次写完
+  const cmds = [];
+  wa.proc = Object.assign(new EventEmitter(), {
+    exitCode: null,
+    kill() {},
+    stdin: {
+      write(line) {
+        const c = JSON.parse(line);
+        cmds.push(c);
+        setImmediate(async () => {
+          await wa.handleBridgeEvent({ type: 'result', req: c.req, ok: true, id: 'U1', ts: 1000 });
+          const base = { type: 'message', chat: MUSE_JID, sender: MUSE_JID, fromMe: false, replyTo: 'U1' };
+          await wa.handleBridgeEvent({ ...base, id: 'B1', ts: 2000, botEdit: 'first', message: { conversation: '你' } });
+          await wa.handleBridgeEvent({ ...base, id: 'B2', ts: 2100, botEdit: 'inner', botEditTarget: 'B1', message: { conversation: '你好' } });
+          await wa.handleBridgeEvent({ ...base, id: 'B3', ts: 2200, botEdit: 'last', botEditTarget: 'B1', message: { conversation: '你好呀' } });
+          // 别的聊天不算
+          await wa.handleBridgeEvent({ type: 'message', chat: '222@s.whatsapp.net', id: 'X', ts: 2300, pushName: '朋友', message: { extendedTextMessage: { text: '在吗' } } });
+        });
+      },
+      end() { setImmediate(() => wa.proc?.emit('exit', 0)); },
+    },
+  });
+  const t0 = Date.now();
+  const reply = await wa.ask('muse', '你好', { quietMs: 60000 });
+  assert.equal(reply, '你好呀');
+  assert.ok(Date.now() - t0 < 10000, '最终稿到了就不用等 quietMs');
+  assert.deepEqual(cmds.map((c) => [c.cmd, c.to, c.text]), [['send', MUSE_JID, '你好']]);
+  assert.deepEqual(wa.history('muse').map((m) => [m.role, m.text]), [['user', '你好'], ['assistant', '你好呀']]);
+  assert.deepEqual(wa.recentChats().map((c) => [c.jid, c.name]), [['222@s.whatsapp.net', '朋友'], [MUSE_JID, 'Muse']]);
+
+  // Muse 现在的回复格式：richResponseMessage.unifiedResponse.data 是 base64 JSON
+  const unified = (text) => ({ richResponseMessage: { unifiedResponse: { data: Buffer.from(JSON.stringify({
+    sections: [{ view_model: { __typename: 'GenAISingleLayoutViewModel', primitive: { __typename: 'GenAIMarkdownTextUXPrimitive', text } } }],
+  })).toString('base64') } } });
+  assert.equal(extractText(unified('**粗体**和正文')), '**粗体**和正文');
+  assert.equal(extractText({ protocolMessage: { type: 'MESSAGE_EDIT', key: { ID: 'R1' }, editedMessage: unified('改过') } }), '改过');
+  assert.equal(extractText({ protocolMessage: { type: 'AI_METADATA_OPERATION', aiMetadataOperation: { hatchMetadataSync: { data: 'eyJ4IjoxfQ==' } } } }), '');
+
+  // 普通的「编辑消息」：替换原来那条
+  await wa.handleBridgeEvent({ type: 'message', chat: MUSE_JID, id: 'E1', ts: 3000, message: { protocolMessage: { key: { ID: 'B1' }, editedMessage: { conversation: '你好！' } } } });
+  assert.equal(wa.history('muse').at(-1).text, '你好！');
+
+  await wa.handleBridgeEvent({ type: 'logged_out', reason: 'x' });
+  assert.equal(wa.linked(), false);
+  assert.equal(wa.publicState().status, 'logged-out');
+  await wa.stop();
 });

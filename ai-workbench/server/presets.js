@@ -41,8 +41,8 @@ export const PRESETS = [
   },
   {
     id: 'muse-whatsapp', label: 'Muse（WhatsApp）', name: 'Muse', color: '#0866ff',
-    description: 'Meta 的 Muse，通过你的 WhatsApp 对话。先到 设置 → WhatsApp 扫码，再填 Muse 的号码', type: 'whatsapp', discussVia: 'muse-api',
-    config: { to: '', quietSec: 8, timeoutSec: 300 },
+    description: 'Meta 的 Muse，通过你的 WhatsApp 对话（就是 WhatsApp 里的 Muse 聊天）。先到 设置 → WhatsApp 扫码', type: 'whatsapp', discussVia: 'muse-api',
+    config: { to: 'muse', quietSec: 8, timeoutSec: 300 },
   },
 
   // ---------- 各家 API（讨论通道，默认不出现在发消息的勾选里） ----------

@@ -1,25 +1,37 @@
 // WhatsApp「已关联设备」连接：工作台像 WhatsApp 电脑版一样登录你的账号，给 Muse 发消息、收回复。
 //
-// 注意：这是非官方方式（Baileys 库），违反 WhatsApp 的自动化条款，有封号风险（用户已知悉并接受）。
+// 注意：这是非官方方式，违反 WhatsApp 的自动化条款，有封号风险（用户已知悉并接受）。
 // 所以：只在你发消息时才发，一次一条；不群发、不自动回复别人。
 //
-// 登录信息存在 data/whatsapp/auth；只记录被设成 agent 的那几个聊天的内容（data/whatsapp/messages.jsonl）。
+// 真正连 WhatsApp 的是 tools/wa-bridge（Go 写的小程序，用 whatsmeow 库）：Muse 是 WhatsApp 的官方机器人，
+// 它的回复和发给它的消息都多一层加密，只有 whatsmeow 支持。工作台通过标准输入 / 输出和它说话（一行一个 JSON）。
+//
+// 登录信息存在 data/whatsapp/wa.db；只记录被设成 agent 的那几个聊天的内容（data/whatsapp/messages.jsonl）。
 // 另外 data/whatsapp/chats.json 记最近有消息往来的聊天（名字 + 前 40 个字），只用来在设置里选 Muse 的对话。
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import https from 'node:https';
 import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 
 const MAX_LOG = 2000;
 const MAX_CHATS = 200;
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// WhatsApp 里的 Muse（Meta 的官方机器人）
+export const MUSE_JID = '1807055946647697@bot';
 
 export function toJid(to) {
   const s = String(to ?? '').trim();
   if (!s) return '';
+  if (s.toLowerCase() === 'muse') return MUSE_JID;
   if (s.includes('@')) return s;
   const digits = s.replace(/[^\d]/g, '');
   return digits ? `${digits}@s.whatsapp.net` : '';
 }
+
+const SKIP_KEYS = new Set(['messageContextInfo', 'contextInfo', 'botMetadata']);
 
 // 从各种消息外壳里挖出文字（普通、引用回复、图片说明、机器人消息……）
 export function extractText(message) {
@@ -27,7 +39,21 @@ export function extractText(message) {
   if (typeof message.conversation === 'string') return message.conversation;
   if (typeof message.text === 'string') return message.text;
   if (typeof message.caption === 'string') return message.caption;
-  for (const v of Object.values(message)) {
+  if (typeof message.messageText === 'string') return message.messageText;
+  // Muse 的回复：richResponseMessage.unifiedResponse.data 是 base64 的 JSON，正文在 sections[].view_model 里的 text
+  const unified = message.richResponseMessage?.unifiedResponse?.data ?? message.unifiedResponse?.data;
+  if (typeof unified === 'string') {
+    const t = unifiedText(unified);
+    if (t) return t;
+  }
+  // 旧式的「富文本」回复：几段拼起来
+  const subs = message.richResponseMessage?.submessages;
+  if (Array.isArray(subs)) {
+    const t = subs.map((s) => extractText(s)).filter(Boolean).join('\n\n');
+    if (t) return t;
+  }
+  for (const [k, v] of Object.entries(message)) {
+    if (SKIP_KEYS.has(k)) continue;
     if (v && typeof v === 'object') {
       const t = extractText(v.message ?? v);
       if (t) return t;
@@ -36,10 +62,25 @@ export function extractText(message) {
   return '';
 }
 
-// 被编辑过的消息（机器人常用“边写边改”的方式输出）：返回 { editOf, text }
+function unifiedText(b64) {
+  let doc;
+  try { doc = JSON.parse(Buffer.from(b64, 'base64').toString('utf8')); } catch { return ''; }
+  const out = [];
+  const walk = (v) => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (!v || typeof v !== 'object') return;
+    if (typeof v.text === 'string' && (!v.__typename || /Text/i.test(v.__typename))) { out.push(v.text); return; }
+    for (const x of Object.values(v)) walk(x);
+  };
+  walk(doc.sections ?? doc);
+  return out.filter(Boolean).join('\n\n').trim();
+}
+
+// 被编辑过的消息：返回 { editOf, text }
 function editInfo(message) {
   const pm = message?.protocolMessage ?? message?.editedMessage?.message?.protocolMessage;
-  if (pm?.editedMessage && pm.key?.id) return { editOf: pm.key.id, text: extractText(pm.editedMessage) };
+  const id = pm?.key?.ID ?? pm?.key?.id;
+  if (pm?.editedMessage && id) return { editOf: id, text: extractText(pm.editedMessage) };
   return null;
 }
 
@@ -49,70 +90,30 @@ export function proxyUrl(env = process.env) {
   return !v || v.toLowerCase() === 'off' ? null : v;
 }
 
-async function proxyAgent() {
-  const url = proxyUrl();
-  if (!url) return null;
-  try {
-    const { HttpsProxyAgent } = await import('https-proxy-agent');
-    return new HttpsProxyAgent(url);
-  } catch {
-    throw new Error('没装代理组件：在工作台目录运行 npm install');
-  }
+// 桥接程序的位置：WHATSAPP_BRIDGE，否则 tools/wa-bridge/wa-bridge(.exe)
+export function bridgePath(env = process.env) {
+  if (env.WHATSAPP_BRIDGE) return env.WHATSAPP_BRIDGE;
+  return path.join(ROOT, 'tools', 'wa-bridge', process.platform === 'win32' ? 'wa-bridge.exe' : 'wa-bridge');
 }
-
-// 从 web.whatsapp.com 读当前网页版的版本号（走代理；Node 自带的 fetch 不认代理环境变量）
-function waWebVersion(agent) {
-  return new Promise((resolve, reject) => {
-    const req = https.get('https://web.whatsapp.com/sw.js', {
-      agent: agent ?? undefined,
-      headers: { 'sec-fetch-site': 'none', 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' },
-      timeout: 10000,
-    }, (res) => {
-      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`HTTP ${res.statusCode}`)); }
-      let body = '';
-      res.setEncoding('utf8').on('data', (d) => { body += d; }).on('end', () => {
-        const m = body.match(/\\?"client_revision\\?":\s*(\d+)/);
-        return m ? resolve([2, 3000, Number(m[1])]) : reject(new Error('没找到版本号'));
-      });
-    });
-    req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', reject);
-  });
-}
-
-// 排查用：设环境变量 WHATSAPP_DEBUG=1，组件的详细日志写进 data/whatsapp/debug.log
-function fileLogger(file, bindings = {}) {
-  const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'];
-  const write = (level) => (obj, msg) => {
-    const rec = { t: new Date().toISOString(), level, ...bindings, ...(typeof obj === 'object' ? obj : { msg: obj }), ...(msg ? { msg } : {}) };
-    try { fs.appendFileSync(file, `${JSON.stringify(rec, (k, v) => (typeof v === 'bigint' ? String(v) : v)).slice(0, 4000)}\n`); } catch { /* 忽略 */ }
-  };
-  // WHATSAPP_DEBUG=trace 时连每条收发的外壳（xml 节点，内容是加密的）也记
-  const trace = process.env.WHATSAPP_DEBUG === 'trace';
-  const logger = { level: trace ? 'trace' : 'debug', child: (b) => fileLogger(file, { ...bindings, ...b }) };
-  for (const l of LEVELS) logger[l] = l === 'trace' && !trace ? () => {} : write(l);
-  return logger;
-}
-
-const silentLogger = {
-  level: 'silent',
-  child() { return silentLogger; },
-  trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {},
-};
 
 export class WhatsAppLink extends EventEmitter {
-  constructor(dataDir) {
+  constructor(dataDir, { bridge } = {}) {
     super();
     this.dir = path.join(dataDir, 'whatsapp');
-    this.authDir = path.join(this.dir, 'auth');
+    this.dbFile = path.join(this.dir, 'wa.db');
+    this.meFile = path.join(this.dir, 'me.json'); // 关联成功后写：自己的号码和 LID
     this.logFile = path.join(this.dir, 'messages.jsonl');
+    this.debugFile = path.join(this.dir, 'debug.log');
+    this.bridge = bridge ?? bridgePath();
     this.state = { status: 'off' };
     this.watched = new Set();
-    this.aliases = new Map(); // 别名 jid（新版 WhatsApp 的 @lid）-> 号码 jid
     this.chatsFile = path.join(this.dir, 'chats.json');
     this.chats = this.#loadChats(); // 最近有消息往来的聊天（只记名字和一句预览），用来在设置里选 Muse 的对话
-    this.sock = null;
+    this.proc = null;
     this.stopped = false;
+    this.pending = new Map(); // 发给桥接程序的命令，等结果
+    this.seq = 0;
+    this.stderrTail = [];
   }
 
   #loadChats() {
@@ -140,6 +141,7 @@ export class WhatsAppLink extends EventEmitter {
     const prev = this.chats.get(jid) ?? { jid };
     const next = { ...prev };
     if (name) next.name = String(name).slice(0, 60);
+    else if (jid === MUSE_JID && !next.name) next.name = 'Muse';
     if (ts && ts >= (prev.ts ?? 0)) {
       next.ts = ts;
       if (preview) next.preview = String(preview).replace(/\s+/g, ' ').slice(0, 40);
@@ -149,15 +151,15 @@ export class WhatsAppLink extends EventEmitter {
   }
 
   recentChats(limit = 30) {
-    const me = String(this.state.me ?? '').split(':')[0].split('@')[0];
+    const mine = [this.state.me, this.state.lid].map((j) => String(j ?? '').split(':')[0].split('@')[0]).filter(Boolean);
     return [...this.chats.values()]
-      .filter((c) => !me || !c.jid.startsWith(`${me}@`))
+      .filter((c) => !mine.some((m) => c.jid.startsWith(`${m}@`)))
       .sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0))
       .slice(0, limit);
   }
 
   linked() {
-    return fs.existsSync(path.join(this.authDir, 'creds.json'));
+    return fs.existsSync(this.meFile);
   }
 
   publicState() {
@@ -173,112 +175,129 @@ export class WhatsAppLink extends EventEmitter {
     if (jid) this.watched.add(jid);
   }
 
-  #chatOf(key) {
-    for (const j of [key?.remoteJid, key?.remoteJidAlt]) {
-      if (!j) continue;
-      const real = this.aliases.get(j) ?? j;
-      if (this.watched.has(real)) return real;
-    }
-    return null;
-  }
-
   async connect() {
-    if (this.sock && ['connecting', 'qr', 'open'].includes(this.state.status)) return this.publicState();
+    if (this.proc && ['connecting', 'qr', 'open'].includes(this.state.status)) return this.publicState();
+    if (!fs.existsSync(this.bridge)) {
+      throw new Error('没找到 WhatsApp 桥接程序：先在 tools/wa-bridge 里运行 go build（见 README）');
+    }
     this.stopped = false;
-    let B;
-    try {
-      B = await import('@whiskeysockets/baileys');
-    } catch {
-      throw new Error('没装 WhatsApp 组件：在工作台目录运行 npm install');
-    }
-    fs.mkdirSync(this.authDir, { recursive: true });
-    const { state, saveCreds } = await B.useMultiFileAuthState(this.authDir);
-    this.#set({ status: 'connecting', qr: null, error: null });
-    const agent = await proxyAgent();
-    // 必须报 WhatsApp 网页版当前的版本号；组件自带的版本号一旧，手机扫码时就会提示「检查网络并重试」
-    let version = await waWebVersion(agent).catch(() => null);
-    if (!version) {
-      try {
-        version = (await Promise.race([
-          B.fetchLatestWaWebVersion(),
-          new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 8000).unref()),
-        ])).version;
-      } catch { /* 用库自带的版本号 */ }
-    }
-    const sock = B.default({
-      auth: state,
-      logger: process.env.WHATSAPP_DEBUG ? fileLogger(path.join(this.dir, 'debug.log'), { version: version?.join('.'), proxy: !!agent }) : silentLogger,
-      browser: B.Browsers?.windows?.('Desktop') ?? ['AI 工作台', 'Chrome', '1.0'],
-      syncFullHistory: false,
-      markOnlineOnConnect: false,
-      ...(version ? { version } : {}),
-      // 走代理（国内直连 WhatsApp 不通）
-      ...(agent ? { agent, fetchAgent: agent } : {}),
+    fs.mkdirSync(this.dir, { recursive: true });
+    const proxy = proxyUrl();
+    const args = ['-db', this.dbFile, ...(proxy ? ['-proxy', proxy] : []), ...(process.env.WHATSAPP_DEBUG ? ['-debug'] : [])];
+    const proc = spawn(this.bridge, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    this.proc = proc;
+    this.#set({ status: 'connecting', qr: null, qrText: null, error: null });
+    readline.createInterface({ input: proc.stdout }).on('line', (line) => {
+      if (proc !== this.proc) return;
+      let ev;
+      try { ev = JSON.parse(line); } catch { return; }
+      this.handleBridgeEvent(ev);
     });
-    this.sock = sock;
-    sock.ev.on('creds.update', saveCreds);
-    sock.ev.on('connection.update', async (u) => {
-      if (sock !== this.sock) return;
-      if (u.qr) {
-        let qr = null;
-        try { qr = await (await import('qrcode')).default.toDataURL(u.qr, { margin: 1, width: 280 }); } catch { /* 前端会显示原文 */ }
-        this.#set({ status: 'qr', qr, qrText: u.qr });
-      }
-      if (u.connection === 'open') {
-        this.#set({ status: 'open', qr: null, qrText: null, me: sock.user?.id ?? null, error: null });
-      }
-      if (u.connection === 'close') {
-        const code = u.lastDisconnect?.error?.output?.statusCode;
-        this.sock = null;
-        if (code === B.DisconnectReason?.loggedOut) {
-          fs.rmSync(this.authDir, { recursive: true, force: true });
-          this.#set({ status: 'logged-out', qr: null, error: '已在手机上退出关联，要重新扫码' });
-        } else if (!this.stopped) {
-          this.#set({ status: 'connecting', error: u.lastDisconnect?.error?.message ?? null });
-          setTimeout(() => this.connect().catch((e) => this.#set({ status: 'error', error: e.message })), code === 515 ? 200 : 3000).unref();
-        } else {
-          this.#set({ status: 'off' });
-        }
+    readline.createInterface({ input: proc.stderr }).on('line', (line) => {
+      this.stderrTail = [...this.stderrTail.slice(-19), line];
+      if (process.env.WHATSAPP_DEBUG) {
+        try { fs.appendFileSync(this.debugFile, `${line}\n`); } catch { /* 忽略 */ }
       }
     });
-    sock.ev.on('messages.upsert', ({ messages }) => { for (const m of messages ?? []) this.#onMessage(m); });
-    sock.ev.on('messaging-history.set', ({ messages, chats, contacts }) => {
-      for (const c of [...(chats ?? []), ...(contacts ?? [])]) this.#noteContact(c);
-      for (const m of messages ?? []) this.#onMessage(m, true);
+    proc.on('error', (e) => {
+      if (proc !== this.proc) return;
+      this.proc = null;
+      this.#set({ status: 'error', error: `桥接程序启动失败：${e.message}` });
     });
-    for (const ev of ['chats.upsert', 'chats.update', 'contacts.upsert', 'contacts.update']) {
-      sock.ev.on(ev, (list) => { for (const c of list ?? []) this.#noteContact(c); });
-    }
+    proc.on('exit', (code) => {
+      if (proc !== this.proc) return;
+      this.proc = null;
+      for (const [, p] of this.pending) p.reject(new Error('WhatsApp 桥接程序退出了'));
+      this.pending.clear();
+      if (this.state.status === 'logged-out') return;
+      if (this.stopped) {
+        if (this.state.status !== 'error') this.#set({ status: 'off', qr: null, qrText: null });
+        return;
+      }
+      const why = code ? `桥接程序退出（${code}）：${this.stderrTail.slice(-3).join(' ')}` : null;
+      this.#set({ status: 'connecting', error: why });
+      setTimeout(() => {
+        if (!this.stopped && !this.proc) this.connect().catch((e) => this.#set({ status: 'error', error: e.message }));
+      }, 5000).unref();
+    });
     return this.publicState();
   }
 
-  // 联系人 / 聊天的名字（只记已经出现在「最近的聊天」里的，或者带时间的聊天）
-  #noteContact(c) {
-    const jid = c?.id;
-    if (!jid) return;
-    const name = c.name || c.verifiedName || c.notify || c.verifiedBizName;
-    const ts = Number(c.conversationTimestamp?.low ?? c.conversationTimestamp ?? 0) * 1000 || undefined;
-    if (!this.chats.has(jid) && !ts) return;
-    this.noteChat(jid, { name, ts });
+  // 桥接程序发来的一个事件（单独拿出来，方便测试）
+  async handleBridgeEvent(ev) {
+    switch (ev?.type) {
+      case 'qr': {
+        let qr = null;
+        try { qr = await (await import('qrcode')).default.toDataURL(ev.code, { margin: 1, width: 280 }); } catch { /* 前端会显示原文 */ }
+        this.#set({ status: 'qr', qr, qrText: ev.code, error: null });
+        break;
+      }
+      case 'qr_end':
+        // 二维码过期（没人扫）：停下，等用户再点「连接」
+        if (ev.event !== 'success') {
+          this.stop();
+          this.#set({ status: 'error', qr: null, qrText: null, error: '二维码过期了，点「连接」重新生成' });
+        }
+        break;
+      case 'paired':
+        // 扫码成功；WhatsApp 会让它断开重连一次，连上后才是 open
+        try {
+          fs.mkdirSync(this.dir, { recursive: true });
+          fs.writeFileSync(this.meFile, JSON.stringify({ me: ev.me ?? null, lid: null }));
+        } catch { /* 连上再写 */ }
+        this.#set({ status: 'connecting', qr: null, qrText: null, me: ev.me ?? null, error: null });
+        break;
+      case 'connected':
+        try {
+          fs.mkdirSync(this.dir, { recursive: true });
+          fs.writeFileSync(this.meFile, JSON.stringify({ me: ev.me ?? null, lid: ev.lid ?? null }));
+        } catch { /* 下次连上再写 */ }
+        this.#set({ status: 'open', qr: null, qrText: null, me: ev.me ?? null, lid: ev.lid ?? null, error: null });
+        break;
+      case 'disconnected':
+        if (this.state.status === 'open') this.#set({ status: 'connecting' });
+        break;
+      case 'logged_out':
+        try { fs.rmSync(this.meFile, { force: true }); } catch { /* ignore */ }
+        this.#set({ status: 'logged-out', qr: null, qrText: null, me: null, lid: null, error: '已退出关联，要重新扫码' });
+        this.stop().then(() => this.#forget());
+        break;
+      case 'result': {
+        const p = this.pending.get(ev.req);
+        if (!p) break;
+        this.pending.delete(ev.req);
+        if (ev.ok) p.resolve(ev);
+        else p.reject(new Error(ev.error || 'WhatsApp 出错了'));
+        break;
+      }
+      case 'fatal':
+        this.#set({ status: 'error', error: ev.error });
+        break;
+      case 'error':
+        this.#set({ error: ev.error });
+        break;
+      case 'message':
+        this.#onMessage(ev);
+        break;
+      default:
+    }
   }
 
-  #onMessage(m, fromHistory = false) {
-    const ts = Number(m.messageTimestamp?.low ?? m.messageTimestamp ?? 0) * 1000 || Date.now();
-    if (m.message) {
-      this.noteChat(m.key?.remoteJid, {
-        name: m.key?.fromMe ? undefined : (m.verifiedBizName || m.pushName),
-        ts,
-        preview: extractText(m.message),
-      });
+  #onMessage(ev) {
+    if (process.env.WHATSAPP_DEBUG) {
+      try { fs.appendFileSync(this.debugFile, `${JSON.stringify(ev).slice(0, 4000)}\n`); } catch { /* 忽略 */ }
     }
-    const chat = this.#chatOf(m.key);
-    if (!chat || !m.message) return;
-    const edit = editInfo(m.message);
-    const text = edit ? edit.text : extractText(m.message);
-    if (!text) return;
-    const rec = { chat, id: edit?.editOf ?? m.key.id, fromMe: !!m.key.fromMe, text, ts, edit: !!edit };
-    this.#log(rec);
-    if (!fromHistory) this.emit('message', rec);
+    const edit = editInfo(ev.message);
+    const text = edit ? edit.text : extractText(ev.message);
+    const ts = ev.ts || Date.now();
+    // 机器人边写边改：第一条之后的每一条都指向第一条的 id（botEditTarget），整段替换
+    const id = ev.botEditTarget || edit?.editOf || ev.id;
+    if (text) this.noteChat(ev.chat, { name: ev.fromMe ? undefined : ev.pushName, ts, preview: text });
+    if (!this.watched.has(ev.chat) || !text) return;
+    const rec = { chat: ev.chat, id, fromMe: !!ev.fromMe, text, ts, edit: id !== ev.id };
+    const botDone = ev.botEdit === 'last' || ev.botEdit === 'full';
+    if (ev.botEdit !== 'inner') this.#log(rec); // 中间的草稿不记，记开头和最终稿
+    this.emit('message', { ...rec, bot: !!ev.botEdit, botDone });
   }
 
   #log(rec) {
@@ -286,21 +305,44 @@ export class WhatsAppLink extends EventEmitter {
     fs.appendFileSync(this.logFile, `${JSON.stringify(rec)}\n`);
   }
 
-  async #ready(timeoutMs = 30000) {
-    if (this.state.status === 'open' && this.sock) return;
+  #forget() {
+    for (const f of [this.dbFile, `${this.dbFile}-wal`, `${this.dbFile}-shm`, this.meFile]) {
+      try { fs.rmSync(f, { force: true }); } catch { /* 可能还被占着 */ }
+    }
+  }
+
+  #cmd(cmd, args = {}, timeoutMs = 70000) {
+    if (!this.proc) return Promise.reject(new Error('WhatsApp 没连上'));
+    const req = String(++this.seq);
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => { this.pending.delete(req); reject(new Error('WhatsApp 没有回应')); }, timeoutMs);
+      this.pending.set(req, {
+        resolve: (v) => { clearTimeout(t); resolve(v); },
+        reject: (e) => { clearTimeout(t); reject(e); },
+      });
+      this.proc.stdin.write(`${JSON.stringify({ cmd, req, ...args })}\n`);
+    });
+  }
+
+  async #ready(timeoutMs = 40000) {
+    if (this.state.status === 'open' && this.proc) return;
     if (!this.linked()) throw new Error('WhatsApp 还没关联：到 设置 → WhatsApp 扫码');
     await this.connect();
+    if (this.state.status === 'open') return;
     await new Promise((resolve, reject) => {
-      const t = setTimeout(() => { this.off('state', on); reject(new Error('WhatsApp 连不上（30 秒）')); }, timeoutMs);
+      const t = setTimeout(() => { this.off('state', on); reject(new Error('WhatsApp 连不上（40 秒）')); }, timeoutMs);
       const on = (s) => {
         if (s.status === 'open') { clearTimeout(t); this.off('state', on); resolve(); }
-        if (s.status === 'logged-out' || s.status === 'qr') { clearTimeout(t); this.off('state', on); reject(new Error('WhatsApp 关联失效了，到 设置 → WhatsApp 重新扫码')); }
+        if (['logged-out', 'qr', 'error'].includes(s.status)) {
+          clearTimeout(t); this.off('state', on);
+          reject(new Error(s.status === 'error' ? `WhatsApp 出错：${s.error}` : 'WhatsApp 关联失效了，到 设置 → WhatsApp 重新扫码'));
+        }
       };
       this.on('state', on);
     });
   }
 
-  // 发一条，然后等对方说完（quietMs 内没有新消息就算说完）
+  // 发一条，然后等对方说完：机器人发出最终稿就算完，其他人 quietMs 内没有新消息就算说完
   async ask(to, text, { quietMs = 8000, signal } = {}) {
     const jid = toJid(to);
     if (!jid) throw new Error('没填 WhatsApp 号码');
@@ -308,16 +350,17 @@ export class WhatsAppLink extends EventEmitter {
     await this.#ready();
     const parts = new Map();
     let timer;
+    let cleanup;
     const result = new Promise((resolve, reject) => {
       const finish = () => { cleanup(); resolve([...parts.values()].join('\n\n').trim()); };
       const onMsg = (rec) => {
         if (rec.chat !== jid || rec.fromMe) return;
         parts.set(rec.id, rec.text);
         clearTimeout(timer);
-        timer = setTimeout(finish, quietMs);
+        timer = setTimeout(finish, rec.botDone ? Math.min(quietMs, 2000) : quietMs);
       };
       const onAbort = () => { cleanup(); reject(signal.reason ?? new Error('已取消')); };
-      const cleanup = () => {
+      cleanup = () => {
         clearTimeout(timer);
         this.off('message', onMsg);
         signal?.removeEventListener('abort', onAbort);
@@ -325,9 +368,14 @@ export class WhatsAppLink extends EventEmitter {
       this.on('message', onMsg);
       signal?.addEventListener('abort', onAbort, { once: true });
     });
-    const sent = await this.sock.sendMessage(jid, { text });
-    if (sent?.key?.remoteJid && sent.key.remoteJid !== jid) this.aliases.set(sent.key.remoteJid, jid);
-    this.#log({ chat: jid, id: sent?.key?.id ?? null, fromMe: true, text, ts: Date.now() });
+    let sent;
+    try {
+      sent = await this.#cmd('send', { to: jid, text });
+    } catch (e) {
+      cleanup();
+      throw e;
+    }
+    this.#log({ chat: jid, id: sent?.id ?? null, fromMe: true, text, ts: sent?.ts || Date.now() });
     return result;
   }
 
@@ -349,20 +397,32 @@ export class WhatsAppLink extends EventEmitter {
       .map((r) => ({ role: r.fromMe ? 'user' : 'assistant', text: r.text, ts: r.ts }));
   }
 
+  // 退出关联：手机上「已关联设备」里这一台会消失；本地登录信息删掉
   async logout() {
-    this.stopped = true;
-    const sock = this.sock;
-    this.sock = null;
-    try { await sock?.logout(); } catch { /* 已断开 */ }
-    try { sock?.end?.(undefined); } catch { /* ignore */ }
-    fs.rmSync(this.authDir, { recursive: true, force: true });
-    this.#set({ status: 'off', qr: null, qrText: null, me: null, error: null });
+    let note = null;
+    if (this.linked()) {
+      try {
+        await this.#ready(30000);
+        await this.#cmd('logout', {}, 30000);
+      } catch (e) {
+        note = `本地已退出，但没能通知 WhatsApp（${e.message}）：请在手机 WhatsApp → 已关联设备 里手动退出这一台`;
+      }
+    }
+    await this.stop(); // 等它退出，数据库文件才删得掉
+    this.#forget();
+    this.#set({ status: 'off', qr: null, qrText: null, me: null, lid: null, error: note });
   }
 
+  // 关掉桥接程序；返回的 Promise 在它退出后完成
   stop() {
     this.stopped = true;
-    try { this.sock?.end?.(undefined); } catch { /* ignore */ }
-    this.sock = null;
+    const proc = this.proc;
+    if (!proc || proc.exitCode !== null) return Promise.resolve();
+    return new Promise((resolve) => {
+      const t = setTimeout(() => { try { proc.kill(); } catch { /* 已退出 */ } }, 2000);
+      proc.once('exit', () => { clearTimeout(t); resolve(); });
+      try { proc.stdin.end(); } catch { /* ignore */ }
+    });
   }
 }
 

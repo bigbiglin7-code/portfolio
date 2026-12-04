@@ -84,15 +84,16 @@ v0.1 的接法（v0.2 改成下面「历史记录互通」里的方式）：
    - 所以做法是：日常仍用 `-p`；对话顶栏和历史预览里有「在 Claude App 里接着聊」按钮，点了在电脑上开一个这样的窗口（用 `Start-Process`，这样窗口有真正的控制台）。窗口开着时，工作台拒绝往这个会话里发，避免两边同时写；关掉窗口后，工作台接着聊时 Claude 记得窗口里聊过的内容，但工作台的对话页不会显示那几条。
    - 窗口沿用只读设置（禁止改文件、跑命令，并加 `--no-chrome`），而且会去掉从 Claude Code 继承的 `CLAUDE_CODE_CHILD_SESSION` 等环境变量，否则会话记录不会保存。
    - 未验证：在 Claude App 里发消息、关窗口后工作台再续聊这一整圈（测试时只在 App 里看了，没发消息）。
-4. **WhatsApp：关联设备已验证，给 Muse 收发还没测。**
-   - 已验证：工作台扫码关联成了用户 WhatsApp 的「已关联设备」。踩过两个坑：① 国内直连 WhatsApp 不通，连接要走代理（默认用 `HTTPS_PROXY` / `HTTP_PROXY`，也可以用 `WHATSAPP_PROXY` 单独指定，填 `off` 不用代理）；② 组件自带的客户端版本号太旧时，手机扫码会提示「检查网络并重试」，所以每次连接前先经代理从 `web.whatsapp.com/sw.js` 读当前网页版的版本号。
-   - 排查用：环境变量 `WHATSAPP_DEBUG=1` 会把组件的详细日志写进 `data/whatsapp/debug.log`（里面有消息的元数据，用完删掉）。
-   - 已查清（2026-12-04，用户在手机上给 Muse 发了两条，工作台只看日志）：WhatsApp 里的 Muse 是官方机器人 `1807055946647697@bot`（显示名「Meta AI」，whatsmeow 里叫 MuseJID / hatch），没有手机号。它的回复是边写边改的一串消息（`<bot edit="first|inner|full|last">`，`<meta target_id>` 指向用户那条），用 `msmsg` 加密。现在用的 Baileys 7.0.1 直接丢弃 `msmsg`（日志 `ignored msmsg`），所以收不到 Muse 的回复；用户从手机发给 Muse 的消息，Baileys 也记错了聊天（记成用户自己的 @lid）。
-   - 收回复要做的：存下每条发给 Muse 的消息里的 `messageContextInfo.messageSecret`，按 whatsmeow 的 `decryptBotMessage` 解：base = HKDF-SHA256(secret, info="Bot Message")；key = HKDF-SHA256(base, info = 消息ID + 自己的 LID + 机器人 JID)；AAD = 消息ID + 0x00 + 机器人 JID；AES-256-GCM。
-   - 发消息要做的：发给 Muse 时，给机器人设备的那份明文要先套一层「WASA」加密（whatsmeow `encryptWASAMessage`），依赖手机分发给关联设备的「WASA 根密钥」。Baileys 不支持，要改它的加密流程。
-   - 未验证：从工作台给 Muse 发消息、收回复。
-   - 「最近的聊天」：设置 → WhatsApp 里列出最近有消息往来的聊天（名字 + 前 40 个字，存 `data/whatsapp/chats.json`），认证账号没有号码时可以点选。对 Muse 暂时没用（它的消息 Baileys 收不到）。
-   - `WHATSAPP_DEBUG=trace` 会连每条消息的外壳（xml 节点，内容是密文）也记下来。
+4. **WhatsApp：从工作台给 Muse 发消息、收回复，已验证（2026-12-04）。**
+   - 先用 Node 的 Baileys 7.0.1 做了关联设备（扫码成功），但发现 WhatsApp 里的 Muse 是官方机器人 `1807055946647697@bot`（显示名「Meta AI」，whatsmeow 里叫 MuseJID / hatch），没有手机号。它的回复是边写边改的一串消息（`<bot edit="first|inner|full|last">`，`<meta target_id>` 指向一个根消息），用 `msmsg` 加密；Baileys 直接丢弃 `msmsg`，发给它还要多套一层「WASA」加密，Baileys 也不支持。
+   - 所以改成 Go 的 whatsmeow（原生支持这两层加密）：`tools/wa-bridge` 是一个小程序，标准输入收命令（`send` / `logout`），标准输出一行一个 JSON 事件（`qr` / `paired` / `connected` / `message` / `result` / `logged_out`……）。登录信息存 `data/whatsapp/wa.db`（纯 Go 的 SQLite，不用 C 编译器）。`server/whatsapp.js` 负责起这个程序、断了就重启，对外接口没变。
+   - 发给 Muse 要的「WASA 根密钥」是扫码关联后手机通过 app state 同步过来的（`whatsmeow_chat_settings.wasa_root_secret_id`），不用另外操作。
+   - Muse 现在的回复格式：`richResponseMessage.unifiedResponse.data` 是 base64 的 JSON，正文在 `sections[].view_model.primitive.text`（`GenAIMarkdownTextUXPrimitive`，Markdown）。后续每一稿是 `protocolMessage`（`MESSAGE_EDIT`，`key.ID` 指向第一稿），工作台按第一稿的 id 整段替换，收到 `last` / `full` 就算说完。中间夹着的 `AI_METADATA_OPERATION`（「正在输入」之类的状态）没有文字，忽略。
+   - 实测：工作台发「你好，这是工作台的测试消息，请回一句话」，Muse 约 4 秒回「收到，工作台连通正常，我在。」，侧栏「各 agent 的历史」里看得到这两条。（第一次解析不出富文本格式，当时那条回答显示失败，修好后从日志补进了记录。）
+   - 踩过的坑：① 国内直连不通，要走代理（默认 `HTTPS_PROXY`，`WHATSAPP_PROXY` 单独指定，`off` 不用）；② 客户端版本号太旧时手机扫码提示「检查网络并重试」，所以连接前先取网页版的最新版本号（whatsmeow `GetLatestVersion`）；③ 扫码成功后 WhatsApp 会让客户端断开重连一次，代理一抖这次重连就失败，whatsmeow 不再重试——桥接程序加了看门狗，已关联但没连上时每 15 秒重连。
+   - 未验证：Muse 回图片、长回复分多段（`submessages`）时的样子；用户从手机给 Muse 发的消息会出现在侧栏历史里（桥接程序收得到，`fromMe`），但不会出现在工作台的对话页。
+   - 「最近的聊天」：设置 → WhatsApp 里列出最近有消息往来的聊天（名字 + 前 40 个字，存 `data/whatsapp/chats.json`），给其他没有号码的认证账号用；Muse 直接填 `muse`。
+   - 排查用：`WHATSAPP_DEBUG=1` 把桥接程序的日志和收到的消息写进 `data/whatsapp/debug.log`（有消息内容和密钥材料，用完删掉）。
 
 **v0.2 已实现**
 - [x] 「ACP」接入类型：dsh、agy 共用；会话选项、权限策略（默认只读：读文件、搜索放行，改文件、跑命令拒绝）、会话丢了自动新开
