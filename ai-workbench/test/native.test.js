@@ -183,6 +183,10 @@ test('ACP：只读权限会拒绝写文件', async () => {
   assert.equal(pickPermission('mcp', { toolCall: { kind: 'read' }, options: ar }), 'a');
   for (const kind of ['edit', 'delete', 'move', 'execute']) assert.equal(pickPermission('mcp', { toolCall: { kind }, options: ar }), 'r', kind);
   assert.equal(pickPermission('readonly', { toolCall: { kind: 'other' }, options: ar }), 'r', '只读档不放行 MCP');
+  // MCP 报成 execute 也认得出来；普通命令照样拒绝
+  assert.equal(pickPermission('mcp', { toolCall: { kind: 'execute', title: 'mcp(ai-trio/team_status)' }, options: ar }), 'a');
+  assert.equal(pickPermission('mcp', { toolCall: { kind: 'execute', title: 'x', rawInput: { ServerName: 'ai-trio', ToolName: 't' } }, options: ar }), 'a');
+  assert.equal(pickPermission('mcp', { toolCall: { kind: 'execute', title: 'npm install mcp-x' }, options: ar }), 'r');
 });
 
 test('ACP：agy 返回的 URL 形式路径转回普通路径', () => {

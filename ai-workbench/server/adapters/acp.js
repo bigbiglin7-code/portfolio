@@ -58,9 +58,18 @@ export default {
     let text = '';
     let collecting = false;
     let sessionId = session?.sessionId;
+    const denied = []; // 按设置拒绝了的操作，附在回复后面，让人知道它想做什么没做成
 
     // 讨论里的一次性会话不进 App 的数据（去掉 --app-data-dir），免得 App 里多出一堆对话
     return withAcp(clientOpts(session?.oneOff ? { ...config, args: withoutAppDataDir(config.args) } : config, {
+      onPermission: (p) => {
+        const id = pickPermission(config.permissions, p);
+        const tc = p.toolCall ?? {};
+        const allowed = !!(p.options ?? []).find((o) => o.optionId === id)?.kind?.startsWith('allow');
+        console.log(`[ACP 权限] ${allowed ? '同意' : '拒绝'} kind=${tc.kind ?? '-'} title=${JSON.stringify(tc.title ?? '')} raw=${JSON.stringify(tc.rawInput ?? null).slice(0, 300)}`);
+        if (!allowed) denied.push(tc.title || tc.kind || '某个操作');
+        return id;
+      },
       onUpdate: (p) => {
         if (!collecting || p.sessionId !== sessionId) return;
         const u = p.update ?? {};
@@ -101,8 +110,9 @@ export default {
       if (r.stopReason === 'cancelled') throw new Error('已取消');
       if (c.can('close')) await c.request('session/close', { sessionId }, { timeoutMs: 10000 }).catch(() => {});
       const u = r.usage ?? r._meta?.usage;
+      const note = denied.length ? `（工作台按「它要做的操作」的设置拒绝了：${[...new Set(denied)].join('；')}）` : '';
       return {
-        text: text.trim(),
+        text: [text.trim(), note].filter(Boolean).join('\n\n'),
         sessionId,
         usage: u ? { input: u.inputTokens ?? u.input_tokens, output: u.outputTokens ?? u.output_tokens } : undefined,
       };
@@ -256,6 +266,13 @@ async function applyOptions(c, sessionId, config, signal, available) {
   }
 }
 
+// 是不是 MCP 工具调用：标题像 mcp(服务器/工具)、mcp__服务器__工具，或参数里有 ServerName + ToolName
+export function looksLikeMcp(tc = {}) {
+  if (/^\s*mcp\s*[(:_]/i.test(String(tc.title ?? ''))) return true;
+  const raw = tc.rawInput ?? {};
+  return typeof raw === 'object' && raw !== null && 'ServerName' in raw && 'ToolName' in raw;
+}
+
 // 按设置回答 agent 的权限询问，返回选中的 optionId（null = 取消）
 export function pickPermission(policy, params) {
   const opts = params.options ?? [];
@@ -263,6 +280,6 @@ export function pickPermission(policy, params) {
   const reject = opts.find((o) => o.kind === 'reject_once') ?? opts.find((o) => o.kind === 'reject_always');
   const kind = params.toolCall?.kind ?? 'other';
   // MCP 工具在 ACP 里一般报成 other（没有专门的种类），所以「只读 + MCP」= 除了危险的几类都同意
-  const ok = policy === 'all' || (policy !== 'none' && READ_KINDS.has(kind)) || (policy === 'mcp' && !DANGER_KINDS.has(kind));
+  const ok = policy === 'all' || (policy !== 'none' && READ_KINDS.has(kind)) || (policy === 'mcp' && (!DANGER_KINDS.has(kind) || looksLikeMcp(params.toolCall)));
   return (ok ? allow : reject)?.optionId ?? null;
 }
