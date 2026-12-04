@@ -269,9 +269,6 @@ export class Orchestrator {
     // 「用本体讨论」：直接调软件本体（用它自己的登录 / 订阅），每一步开一个一次性会话
     if (agent.discussVia === SELF_VIA) {
       if (agent.type === 'whatsapp') throw httpError(400, `「${agent.name}」走 WhatsApp，讨论时每一步都会真的发消息，不能用本体讨论`);
-      if ((agent.config?.args ?? []).some((x) => /^--app[-_]data[-_]dir/.test(x))) {
-        throw httpError(400, `「${agent.name}」接的是 App 的数据，用本体讨论会在 App 里留一堆一次性对话。改用不带 --app-data-dir 的 agent（比如「Antigravity」）`);
-      }
       return agent;
     }
     if (agent.discussVia) {

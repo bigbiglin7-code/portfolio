@@ -46,7 +46,7 @@
 ### 各软件的历史怎么互通
 
 - **dsh**：工作台和桌面版共用 `~/.dsh/sessions`。桌面版建的会话，工作台能列出来、能接着聊；但**工作台新开的会话，桌面版侧栏看不到**（桌面版只列它自己建的会话）。想两边都看到，就在桌面版先开好会话，再到工作台「各 agent 的历史」里点「接着聊」。**注意：工作台往桌面版的会话里发消息时，要先关掉桌面版**——桌面版开着时会一直占着它打开过的会话（切到别的会话也不放），工作台会提示发不进去。
-- **Antigravity**：`agy` 命令行的历史和 Antigravity App 是分开的。要看、要续 App 里的对话，在设置页用模板「Antigravity App 的历史」加一个 agent（`agy acp --app-data-dir antigravity`）。**用之前先关掉 Antigravity App**，两边同时写可能冲突。侧栏里 App 的对话按项目分组。工作台新建的对话会归到 App 的「CLI Project」（agy 不支持新建时选项目）；想放进某个项目，就先在 App 里那个项目下建好对话，再到工作台「接着聊」，项目不会变。
+- **Antigravity**：`agy` 命令行的历史和 Antigravity App 是分开的。要看、要续 App 里的对话，在设置页用模板「Antigravity App 的历史」加一个 agent（`agy acp --app-data-dir antigravity`）。**用之前先关掉 Antigravity App**，两边同时写可能冲突。侧栏里 App 的对话按项目分组。工作台新建的对话会归到 App 的「CLI Project」（agy 不支持新建时选项目）；想放进某个项目，就先在 App 里那个项目下建好对话，再到工作台「接着聊」，项目不会变。它也能参加讨论（用它自己，不走 API）：讨论过程不进 App，只有结论写回 App 里的对话，所以讨论前也要关掉 App。
 - **Claude**：对话在 `~/.claude/projects` 里，终端里 `claude --resume` 能接上。想在手机或 Claude App 里接着聊：点对话顶栏（或历史预览里）的 **在 Claude App 里接着聊**，电脑上会开一个 Claude Code 窗口，这个会话就出现在 Claude App 的 **Code 标签**里。窗口开着时工作台暂停往这个会话里发，聊完关掉窗口就行。需要 claude.ai 的订阅账号登录 Claude Code。
 - **Muse**：对话就在你和 Muse 的 WhatsApp 聊天里，手机上也看得到。注意：用程序登录 WhatsApp 违反它的条款，有封号风险，尽量少发。
 

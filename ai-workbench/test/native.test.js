@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { createServer } from '../server/index.js';
-import { pickPermission, normalizeCwd } from '../server/adapters/acp.js';
+import { pickPermission, normalizeCwd, withoutAppDataDir } from '../server/adapters/acp.js';
 import { buildArgs, remoteArgs } from '../server/adapters/claude-code.js';
 import { listDshSessions, readDshSession } from '../server/history/dsh-files.js';
 import { listClaudeSessions, readClaudeSession, projectDir } from '../server/history/claude-files.js';
@@ -258,11 +258,16 @@ test('讨论「用它自己」：软件本体直接参加讨论，每一步一�
   const sid = (await conv(r.convId)).sessions[self.id].id;
   assert.notEqual(sid, critique.text.match(/ACP\[(fake-\d+)#/)[1], '结论写进对话自己的会话，不是讨论用的一次性会话');
 
-  // WhatsApp 和接 App 数据的 agent 不能用本体讨论
+  // WhatsApp 不能用本体讨论（每一步都会真的发消息）
   const wa = await api('POST', '/api/agents', { name: '本体WA', type: 'whatsapp', discussVia: '_self', config: { to: '1' } });
   await assert.rejects(api('POST', '/api/discussions', { task: 't', hostId: host.id, participantIds: [wa.id] }), /WhatsApp/);
-  const app = await api('POST', '/api/agents', { name: '本体App', type: 'acp', discussVia: '_self', config: { command: process.execPath, args: [FAKE_ACP, '--app-data-dir', 'x'] } });
-  await assert.rejects(api('POST', '/api/discussions', { task: 't', hostId: host.id, participantIds: [app.id] }), /App 的数据/);
+  // 接 App 数据的 agent 可以：讨论的一次性调用去掉 --app-data-dir，不在 App 里留对话
+  assert.deepEqual(withoutAppDataDir(['acp', '--app-data-dir', 'antigravity', '--x']), ['acp', '--x']);
+  assert.deepEqual(withoutAppDataDir(['acp', '--app-data-dir=antigravity']), ['acp']);
+  const app = await api('POST', '/api/agents', { name: '本体App', type: 'acp', discussVia: '_self', config: { command: process.execPath, args: [FAKE_ACP, '--app-data-dir', 'x'], cwd: tmp, timeoutSec: 60 } });
+  const r2 = await api('POST', '/api/discussions', { task: 't', hostId: host.id, participantIds: [app.id], maxRounds: 1, writeBack: false });
+  const d2 = await waitFor(async () => { const it = (await conv(r2.convId)).items.find((i) => i.id === r2.itemId); return it.status !== 'running' && it; });
+  assert.equal(d2.status, 'done', d2.error);
 });
 
 test('WhatsApp：只发用户写的那一条，回复进对话；侧栏能看到聊天', async () => {

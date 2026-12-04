@@ -36,7 +36,7 @@ export const PRESETS = [
   },
   {
     id: 'agy-app', label: 'Antigravity App 的历史（ACP）', name: 'Antigravity App', color: '#1a73e8',
-    description: '读写 Antigravity 桌面 App 的对话（agy acp --app-data-dir antigravity）。用之前先关掉 Antigravity App，两边同时写同一份数据可能冲突', type: 'acp', discussVia: 'gemini-api',
+    description: '读写 Antigravity 桌面 App 的对话（agy acp --app-data-dir antigravity）。用之前先关掉 Antigravity App，两边同时写同一份数据可能冲突。讨论时用它自己：每一步的一次性会话存在命令行的数据里，App 里不会多出对话，只有结论写回 App 的对话', type: 'acp', discussVia: '_self',
     config: { command: 'agy', args: ['acp', '--app-data-dir', 'antigravity'], permissions: 'readonly', historyFiles: 'acp', timeoutSec: 900 },
   },
   {

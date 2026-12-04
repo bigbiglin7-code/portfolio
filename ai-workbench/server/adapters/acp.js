@@ -50,7 +50,8 @@ export default {
     let collecting = false;
     let sessionId = session?.sessionId;
 
-    return withAcp(clientOpts(config, {
+    // 讨论里的一次性会话不进 App 的数据（去掉 --app-data-dir），免得 App 里多出一堆对话
+    return withAcp(clientOpts(session?.oneOff ? { ...config, args: withoutAppDataDir(config.args) } : config, {
       onUpdate: (p) => {
         if (!collecting || p.sessionId !== sessionId) return;
         const u = p.update ?? {};
@@ -159,6 +160,17 @@ export function normalizeCwd(cwd) {
   try { s = decodeURIComponent(s); } catch { /* 原样 */ }
   if (process.platform === 'win32' && /^\/[A-Za-z]:\//.test(s)) s = s.slice(1).replaceAll('/', '\\');
   return s;
+}
+
+// 去掉 --app-data-dir <目录> / --app-data-dir=<目录>（Antigravity 的一次性会话改存到命令行自己的数据里）
+export function withoutAppDataDir(args = []) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    if (/^--app[-_]data[-_]dir=/.test(args[i])) continue;
+    if (/^--app[-_]data[-_]dir$/.test(args[i])) { i++; continue; }
+    out.push(args[i]);
+  }
+  return out;
 }
 
 function clientOpts(config, extra = {}) {
