@@ -23,6 +23,8 @@
 3. 双击 **`start.bat`**。第一次会自动安装依赖，然后浏览器打开 `http://localhost:8787`
 4. Windows 防火墙问是否允许 Node.js 访问网络时，勾「专用网络」并允许（手机访问需要）
 
+工作台已经在运行时再双击 `start.bat`，只会打开浏览器。桌面快捷方式：右键 `start.bat` → 发送到 → 桌面，图标可以选 `tools\workbench.ico`；在快捷方式的属性里还能设一个快捷键。
+
 要开机自动启动：把 `start.bat` 的快捷方式放进 `shell:startup` 文件夹（Win+R 输入 `shell:startup`）。
 
 ## 配置 agent
