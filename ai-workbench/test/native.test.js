@@ -9,7 +9,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { createServer } from '../server/index.js';
 import { pickPermission, normalizeCwd } from '../server/adapters/acp.js';
-import { buildArgs } from '../server/adapters/claude-code.js';
+import { buildArgs, remoteArgs } from '../server/adapters/claude-code.js';
 import { listDshSessions, readDshSession } from '../server/history/dsh-files.js';
 import { listClaudeSessions, readClaudeSession, projectDir } from '../server/history/claude-files.js';
 import { extractText, toJid } from '../server/whatsapp.js';
@@ -286,7 +286,7 @@ test('读 dsh 会话文件：标题、只取用户亲手发的话、多步回答
   ]);
 });
 
-test('读 Claude Code 会话文件；参数里带 --resume 和 --remote-control', () => {
+test('读 Claude Code 会话文件；日常参数带 --resume，Remote Control 窗口的参数', () => {
   const prev = process.env.CLAUDE_CONFIG_DIR;
   process.env.CLAUDE_CONFIG_DIR = path.join(tmp, 'claudehome');
   try {
@@ -309,7 +309,25 @@ test('读 Claude Code 会话文件；参数里带 --resume 和 --remote-control'
   } finally {
     if (prev === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = prev;
   }
+  // -p 模式会忽略 --remote-control（实测），日常调用不带；Remote Control 走交互窗口
   const args = buildArgs({ tools: 'readonly', remoteControl: 'on', rcName: '工作台' }, 'sid-1');
-  assert.deepEqual(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 4), ['--resume', 'sid-1', '--remote-control', '工作台']);
-  assert.ok(!buildArgs({ remoteControl: 'off' }).includes('--remote-control'));
+  assert.deepEqual(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 2), ['--resume', 'sid-1']);
+  assert.ok(!args.includes('--remote-control'));
+  const ra = remoteArgs({ tools: 'readonly' }, 'sid-1', '工作台：标题');
+  assert.deepEqual(ra.slice(0, 4), ['--resume', 'sid-1', '--remote-control', '工作台：标题']);
+  assert.ok(ra.includes('--disallowedTools') && ra.includes('--no-chrome'));
+  assert.ok(!remoteArgs({ tools: 'default' }, 'x', 'n').includes('--disallowedTools'));
+});
+
+test('「在 Claude App 里接着聊」：只有 Claude Code 类型有，参数要校验', async () => {
+  const cc = await api('POST', '/api/agents', { name: '假Claude', type: 'claude-code', config: { command: 'claude-not-installed-xyz' } });
+  assert.equal(cc.remote, true);
+  const off = await api('POST', '/api/agents', { name: '假Claude关', type: 'claude-code', config: { command: 'x', remoteControl: 'off' } });
+  assert.equal(off.remote, false);
+  assert.equal(acpAgent.remote, false);
+  await assert.rejects(api('POST', `/api/agents/${acpAgent.id}/remote`, { sessionId: 'abc' }), /不支持/);
+  await assert.rejects(api('POST', `/api/agents/${cc.id}/remote`, { sessionId: 'a b"&' }), /会话 id/);
+  await assert.rejects(api('POST', `/api/agents/${off.id}/remote`, { sessionId: 'abc' }), process.platform === 'win32' ? /关掉/ : /Windows/);
+  await api('DELETE', `/api/agents/${cc.id}`);
+  await api('DELETE', `/api/agents/${off.id}`);
 });

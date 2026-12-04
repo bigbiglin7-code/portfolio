@@ -144,6 +144,15 @@ export class Orchestrator {
     run.ctrl.abort();
   }
 
+  // 某个原生会话是否正有一条在回答（任何工作台对话里）
+  isBusy(agentId, sessionId) {
+    for (const key of this.busy) {
+      const [convId, aId] = key.split('|');
+      if (aId === agentId && this.convs.get(convId)?.sessions?.[agentId]?.id === sessionId) return true;
+    }
+    return false;
+  }
+
   #isNative(agent) {
     return !!getAdapter(agent.type)?.native;
   }
@@ -415,7 +424,10 @@ export class Orchestrator {
 // ---------- 工具函数 ----------
 
 function summary(conv) {
-  return { id: conv.id, title: conv.title, createdAt: conv.createdAt, updatedAt: conv.updatedAt, sourceAgent: conv.source?.agentId ?? null };
+  return {
+    id: conv.id, title: conv.title, createdAt: conv.createdAt, updatedAt: conv.updatedAt,
+    sourceAgent: conv.source?.agentId ?? null, sessions: conv.sessions ?? {},
+  };
 }
 
 function markInterrupted(conv) {

@@ -125,6 +125,19 @@ export function createServer({ dataDir = DATA_DIR, whatsapp } = {}) {
     }
     return orch.continueNative({ agent, sessionId, cwd, title: String(body.title ?? '').slice(0, 60), messages });
   });
+  // 在电脑上开一个带 Remote Control 的窗口接着这个会话（之后在 Claude App 的 Code 标签里聊）
+  route('POST', '/api/agents/([\\w-]+)/remote', async ({ params, body }) => {
+    const agent = agents.get(params[0]);
+    if (!agent) throw httpError(404, '没有这个 agent');
+    const adapter = getAdapter(agent.type);
+    if (!adapter?.openRemote) throw httpError(400, `「${agent.name}」不支持在 Claude App 里接着聊`);
+    const sessionId = String(body.sessionId ?? '');
+    if (!/^[\w-]{1,100}$/.test(sessionId)) throw httpError(400, '会话 id 不对');
+    if (orch.isBusy(agent.id, sessionId)) throw httpError(400, `「${agent.name}」正在这个会话里回答，等它答完再打开`);
+    return adapter.openRemote({
+      config: agent.config, sessionId, cwd: String(body.cwd ?? '').slice(0, 500), title: String(body.title ?? '').slice(0, 60),
+    });
+  });
 
   route('GET', '/api/whatsapp', () => wa.publicState());
   route('POST', '/api/whatsapp/connect', () => wa.connect());

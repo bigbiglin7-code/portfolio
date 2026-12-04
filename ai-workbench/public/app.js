@@ -113,7 +113,12 @@
         if (i >= 0) S.convs[i] = ev.conv; else S.convs.unshift(ev.conv);
         S.convs.sort((a, b) => b.updatedAt - a.updatedAt);
         renderConvList();
-        if (S.conv?.id === ev.conv.id) { S.conv.title = ev.conv.title; $('#conv-title').textContent = ev.conv.title; }
+        if (S.conv?.id === ev.conv.id) {
+          S.conv.title = ev.conv.title;
+          S.conv.sessions = ev.conv.sessions;
+          $('#conv-title').textContent = ev.conv.title;
+          renderRemoteButtons();
+        }
         break;
       }
       case 'conv-deleted':
@@ -289,6 +294,7 @@
           <span class="dot" style="--c:${agentColor(p.agentId)}"></span>
           这是 <b>${esc(agentName(p.agentId))}</b> 自己软件里的会话（只读预览）${p.session.cwd ? `<small>${esc(p.session.cwd)}</small>` : ''}
           <button id="btn-continue" class="btn small primary">接着聊</button>
+          ${agentById(p.agentId)?.remote ? '<button id="btn-remote" class="btn small">在 Claude App 里接着聊</button>' : ''}
         </div>
       </div>`;
     let body;
@@ -302,6 +308,30 @@
     }
     box.insertAdjacentHTML('beforeend', head + body);
     $('#btn-continue').onclick = continuePreview;
+    const rb = $('#btn-remote');
+    if (rb) rb.onclick = () => openRemote(p.agentId, { id: p.session.id, cwd: p.session.cwd }, p.session.title);
+  }
+
+  // Claude Code：在电脑上开一个带 Remote Control 的窗口，会话出现在 Claude App 的 Code 标签
+  async function openRemote(agentId, session, title) {
+    try {
+      const r = await api('POST', `/api/agents/${agentId}/remote`, { sessionId: session.id, cwd: session.cwd ?? '', title });
+      toast(r.already
+        ? '这个会话已经在电脑上的窗口里打开着，去 Claude App 的 Code 标签找它'
+        : `已在电脑上打开窗口。到 Claude App 的 Code 标签找「${r.name}」。窗口开着时工作台不会往这个会话里发；聊完关掉窗口即可`, 9000);
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  function renderRemoteButtons() {
+    const box = $('#remote-btns');
+    const sessions = (!S.preview && S.conv?.sessions) || {};
+    const list = Object.entries(sessions).filter(([id]) => agentById(id)?.remote);
+    box.innerHTML = list.map(([id]) => `<button class="btn small ghost" data-remote="${esc(id)}" title="在电脑上打开带 Remote Control 的 Claude Code 窗口">在 Claude App 里接着聊${list.length > 1 ? `（${esc(agentName(id))}）` : ''}</button>`).join('');
+    $$('[data-remote]', box).forEach((b) => {
+      b.onclick = () => openRemote(b.dataset.remote, sessions[b.dataset.remote], S.conv?.title);
+    });
   }
 
   // ================= 消息区 =================
@@ -311,6 +341,7 @@
     const prevScroll = box.scrollTop;
     $$('.group, .discussion', box).forEach((n) => n.remove());
     $('#composer').hidden = !!S.preview;
+    renderRemoteButtons();
     if (S.preview) { renderPreview(box); box.scrollTop = keepScroll ? prevScroll : box.scrollHeight; return; }
     $('#conv-title').textContent = S.conv?.title ?? '新对话';
     $('#empty').hidden = !!S.conv?.items.length;

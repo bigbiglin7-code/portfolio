@@ -31,7 +31,13 @@ export class AgentRegistry {
     for (const f of adapter?.fields ?? []) {
       if (f.type === 'secret') config[f.key] = config[f.key] ? MASK + String(config[f.key]).slice(-4) : '';
     }
-    return { discussVia: '', discussOnly: false, ...agent, config, native: !!adapter?.native, hasHistory: typeof adapter?.listSessions === 'function' };
+    return {
+      discussVia: '', discussOnly: false, ...agent, config,
+      native: !!adapter?.native,
+      hasHistory: typeof adapter?.listSessions === 'function',
+      // 能不能「在 Claude App 里接着聊」（Claude Code 的 Remote Control 窗口）
+      remote: typeof adapter?.openRemote === 'function' && (adapter.remoteEnabled?.(agent.config) ?? true),
+    };
   }
 
   publicList() {

@@ -31,7 +31,7 @@
 
 | 名字 | 接入方式 | 你要做的 |
 |---|---|---|
-| Claude | Claude Code（`claude -p`，会话可续），默认开 Remote Control | 装好 Claude Code 并登录（命令行里能运行 `claude`）。**工作目录**填你想让它读的文件夹 |
+| Claude | Claude Code（`claude -p`，会话可续），可一键转到 Claude App 里接着聊 | 装好 Claude Code 并登录（命令行里能运行 `claude`）。**工作目录**填你想让它读的文件夹 |
 | dsh | DeepSeek Harness 的 ACP 模式（`dsh.cmd --profile acp`） | 装好 DeepSeek Harness 桌面版并登录。预设的命令路径是 `D:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`，装在别处就改一下 |
 | Antigravity | Antigravity CLI 的 ACP 模式（`agy acp`） | 装好 Antigravity CLI（`agy`），在终端里运行一次 `agy acp --login` 用谷歌账号登录 |
 | Muse | 你自己的 WhatsApp（工作台当「已关联设备」） | 设置 → **WhatsApp** → 用手机 WhatsApp 扫码；再在 Muse 的设置里填 Muse 的号码 |
@@ -45,7 +45,7 @@
 
 - **dsh**：工作台和桌面版共用 `~/.dsh/sessions`。桌面版建的会话，工作台能列出来、能接着聊；但**工作台新开的会话，桌面版侧栏看不到**（桌面版只列它自己建的会话）。想两边都看到，就在桌面版先开好会话，再到工作台「各 agent 的历史」里点「接着聊」。
 - **Antigravity**：`agy` 命令行的历史和 Antigravity App 是分开的。要看、要续 App 里的对话，在设置页用模板「Antigravity App 的历史」加一个 agent（`agy acp --app-data-dir antigravity`）。**用之前先关掉 Antigravity App**，两边同时写可能冲突。
-- **Claude**：对话在 `~/.claude/projects` 里，开了 Remote Control 的会话可以在 Claude App 的 Code 标签里看到、接着聊（这一点还没实测，见 DESIGN.md）。
+- **Claude**：对话在 `~/.claude/projects` 里，终端里 `claude --resume` 能接上。想在手机或 Claude App 里接着聊：点对话顶栏（或历史预览里）的 **在 Claude App 里接着聊**，电脑上会开一个 Claude Code 窗口，这个会话就出现在 Claude App 的 **Code 标签**里。窗口开着时工作台暂停往这个会话里发，聊完关掉窗口就行。需要 claude.ai 的订阅账号登录 Claude Code。
 - **Muse**：对话就在你和 Muse 的 WhatsApp 聊天里。注意：用程序登录 WhatsApp 违反它的条款，有封号风险，尽量少发。
 
 ### 关于文件权限

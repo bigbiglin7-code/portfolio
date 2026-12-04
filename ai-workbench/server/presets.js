@@ -9,7 +9,7 @@ const CLAUDE_CODE_READONLY = [
   '-p',
   '--output-format', 'json',
   '--allowedTools', 'Read,Glob,Grep,WebSearch,WebFetch',
-  '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit,Bash',
+  '--disallowedTools', 'Edit,Write,NotebookEdit,Bash',
 ];
 
 export const PRESETS = [

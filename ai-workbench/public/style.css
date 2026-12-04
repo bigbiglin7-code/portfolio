@@ -287,3 +287,6 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; }
 .wa-qr { display: block; width: 260px; max-width: 100%; margin: 8px 0; background: #fff; padding: 6px; border-radius: 8px; }
 label.inline { display: flex; align-items: flex-start; gap: 6px; font-size: 14px; }
 .error.pad { padding: 12px; }
+
+#remote-btns { display: flex; gap: 6px; flex-shrink: 0; }
+#remote-btns:empty { display: none; }
