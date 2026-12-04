@@ -675,7 +675,7 @@
     const type = S.types.find((t) => t.type === a.type);
     const viaOptions = S.agents.filter((x) => x.id !== a.id && !S.types.find((t) => t.type === x.type)?.native);
     const viaHelp = type?.native
-      ? '软件本体参加讨论时，每一轮改用这个 API agent 代答，不在软件里留会话；讨论完只把结论发回软件。选「用它自己」就直接用它的登录 / 订阅，每一步开一个一次性会话（dsh 的不会出现在桌面版侧栏；Antigravity 的存在命令行的数据里，App 可能在「CLI Project」下列出；Claude Code 的不存盘）。不选就不能参加讨论'
+      ? '软件本体参加讨论时，每一轮改用这个 API agent 代答，不在软件里留会话；讨论完只把结论发回软件。选「用它自己」就直接用它的登录 / 订阅，每一步开一个一次性会话（dsh 的不会出现在桌面版侧栏；Antigravity 的存在命令行自己的数据里（~/.gemini/antigravity-cli），App 里看不到；Claude Code 的不存盘）。不选就不能参加讨论'
       : '一般留空（API agent 自己就能讨论）';
     form.innerHTML = `
       <h4>${a.id ? `编辑：${esc(a.name)}` : '添加新 agent'}</h4>
