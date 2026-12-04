@@ -40,6 +40,33 @@
 **花费**
 - 每条回复和每次讨论都显示花费，不设上限。
 
+## 历史记录互通（v0.2 决定）
+
+目标：三件事都要。① agent 记得以前聊过的事，可以接着旧对话聊；② 在工作台里能看到各个软件里的旧记录；③ 两边互通：工作台里的对话回到原软件也能看到、能接着聊。原则是**各软件自己保存的历史是主记录**，工作台去读它、续它。
+
+| Agent | 接入方式 | 历史 | 已知限制 |
+|---|---|---|---|
+| Claude | 本机 Claude Code，会话开启 Remote Control | 工作台的 Claude 对话出现在 Claude App 的 **Code 标签**（手机、电脑），能看能续 | 不在普通聊天列表；电脑和工作台要开着。以前 claude.ai 普通聊天只能「导出数据」后导入工作台只读查看 |
+| dsh | DeepSeek Harness 的 ACP 模式 `dsh --profile acp` | 默认与桌面版共用 `$DSH_HOME/sessions`；`session/list` 列出、`session/resume` 续聊 | 要在电脑上确认桌面版用的是同一个 `DSH_HOME`；同一会话不能两边同时写 |
+| Antigravity | Antigravity CLI 的 ACP 模式 `agy acp` | 命令行历史按文件夹存，`session/load` / `session/resume` 续聊 | 桌面版（App）与命令行历史分开：先用 agy 的导入功能把 App 旧对话复制进命令行，之后以命令行为准。谷歌条款对第三方程序驱动 agy 的态度不明确，用户已知悉 |
+| Muse | 用户自己的 WhatsApp，工作台作为「已关联设备」给 Muse 发消息 | 对话留在用户与 Muse 的 WhatsApp 聊天里 | 违反 WhatsApp 自动化条款，有封号风险，用户已选择接受；尽量少发消息。备选：Muse Connectors（让 Muse 读写工作台，只能 Muse 发起） |
+
+**两条通道**
+- 日常通道（保留历史）：单发、并排对比走各 agent 的原生会话。
+- 讨论通道（不留历史）：讨论的每一轮走各家 API（Claude API、DeepSeek API、Gemini API、Meta Model API），不在软件里留会话。讨论结束后，只把「任务 + 最终方案」经日常通道发给每个参与者一条，让它们记住结论。
+
+**工作台里的对应关系**
+- 一个工作台对话里，每个 agent 对应一个自己的原生会话（会话 id 记在工作台），只有发给它的消息和它的回答进这个会话。
+- 侧栏新增「各 agent 的历史」：列出原生会话，点开查看，选「接着聊」就在工作台里续这个会话。
+
+**新增的插件口**：「ACP」接入类型（标准 Agent Client Protocol，dsh、agy 共用，以后其他支持 ACP 的 agent 也能直接接）、「Claude Code + Remote Control」、「WhatsApp」。
+
+**需要在用户电脑上实测**
+1. dsh 桌面版与 ACP 模式是否共用同一份会话
+2. agy acp 的会话列表、续聊、旧对话导入
+3. 工作台驱动的 Claude Code 会话开启 Remote Control 后，能否同时在 Claude App 里看到、接上
+4. WhatsApp 关联设备登录、给 Muse 发消息和收回复
+
 ## 第一版（v0.1，本次完成）
 
 - [x] 单发、并排对比、采纳、重试、停止
