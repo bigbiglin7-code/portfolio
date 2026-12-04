@@ -131,6 +131,15 @@ function normalize(field, v) {
     case 'lines':
       if (Array.isArray(v)) return v.map(String).filter((s) => s.trim() !== '');
       return String(v ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    case 'choices': {
+      // 设置页读到的可选项：{ model: [{ value, label }], effort: [...] }
+      const out = {};
+      for (const [k, list] of Object.entries(v && typeof v === 'object' ? v : {})) {
+        if (!Array.isArray(list)) continue;
+        out[k] = list.filter((o) => o && o.value != null).slice(0, 200).map((o) => ({ value: String(o.value), label: String(o.label ?? o.value) }));
+      }
+      return out;
+    }
     case 'select': {
       const ok = field.options.some((o) => o.value === v);
       return ok ? v : (field.default ?? field.options[0].value);

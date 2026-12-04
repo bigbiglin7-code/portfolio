@@ -644,11 +644,22 @@
     renderAgentForm();
   }
 
-  function fieldHtml(f, value) {
+  function fieldHtml(f, value, config = {}) {
     const id = `f-${f.key}`;
     const help = f.help ? `<small class="help">${esc(f.help)}</small>` : '';
     let input;
     switch (f.type) {
+      case 'choices':
+        // 读到的可选项，跟着 agent 一起保存，下次打开设置不用再读
+        return `<input type="hidden" id="${id}" name="${f.key}" value="${esc(JSON.stringify(value || {}))}">`;
+      case 'choice': {
+        const opts = [...f.options];
+        for (const o of config.choices?.[f.key] ?? []) if (!opts.some((x) => x.value === o.value)) opts.push(o);
+        if (value && !opts.some((x) => x.value === value)) opts.push({ value, label: value });
+        input = `<select id="${id}" name="${f.key}">${opts.map((o) => `<option value="${esc(o.value)}" ${o.value === (value ?? '') ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
+        if (f.fetch && f.key === 'model') input = `<div class="with-btn">${input}<button type="button" class="btn tiny" data-act="choices">读取可选项</button></div>`;
+        break;
+      }
       case 'secret':
         input = `<input id="${id}" name="${f.key}" type="password" value="${esc(value)}" placeholder="${value ? '' : '未设置'}" autocomplete="new-password">`;
         break;
@@ -692,7 +703,7 @@
         <select id="f-type" name="type">${S.types.map((t) => `<option value="${t.type}" ${t.type === a.type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>
       </div>
       <p class="help">${esc(type?.description ?? '')}</p>
-      <div class="grid2">${(type?.fields ?? []).map((f) => fieldHtml(f, a.config?.[f.key] ?? f.default ?? '')).join('')}</div>
+      <div class="grid2">${(type?.fields ?? []).map((f) => fieldHtml(f, a.config?.[f.key] ?? f.default ?? '', a.config ?? {})).join('')}</div>
       <div class="form-btns">
         <button type="submit" class="btn primary">保存</button>
         <button type="button" class="btn" data-act="test">测试连接</button>
@@ -710,7 +721,9 @@
     for (const f of type.fields) {
       const el = form.elements[f.key];
       if (!el) continue;
-      config[f.key] = f.type === 'lines' ? el.value.split('\n') : el.value;
+      if (f.type === 'choices') {
+        try { config[f.key] = JSON.parse(el.value || '{}'); } catch { config[f.key] = {}; }
+      } else config[f.key] = f.type === 'lines' ? el.value.split('\n') : el.value;
     }
     return {
       id: a.id ?? null,
@@ -763,6 +776,21 @@
         editAgent(S.agents[0] ? structuredClone(S.agents[0]) : null);
         renderChips();
       } catch (err) { toast(err.message); }
+    } else if (act === 'choices') {
+      btn.disabled = true;
+      const old = btn.textContent;
+      btn.textContent = '读取中…';
+      try {
+        const draft = readForm();
+        draft.config.choices = await api('POST', '/api/agents/choices', draft);
+        S.editing = { ...S.editing, ...draft };
+        renderAgentForm();
+        toast(`读到 ${draft.config.choices.model.length} 个模型、${draft.config.choices.effort.length} 档推理强度。选好后点保存`, 5000);
+      } catch (err) {
+        toast(err.message, 6000);
+        btn.disabled = false;
+        btn.textContent = old;
+      }
     } else if (act === 'models') {
       btn.disabled = true;
       try {

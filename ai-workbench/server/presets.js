@@ -5,6 +5,28 @@
 // - 日常：Claude / dsh / Antigravity / Muse 走软件本体，对话留在各自的历史里
 // - 讨论：每一轮走各家 API（下面 discussOnly 的几个），不在软件里留会话；结束后只把结论发回软件本体
 
+// 设置页里模型 / 推理强度的下拉选项（实测读到的；点「读取可选项」可以刷新）
+const DSH_CHOICES = {
+  model: [
+    { value: '["deepseek-account","deepseek-flash"]', label: 'DeepSeek-V4.1-Flash' },
+    { value: '["deepseek-account","deepseek-v4-pro"]', label: 'DeepSeek-V4-Pro（更强，复杂任务）' },
+  ],
+  effort: [{ value: 'off', label: 'Off' }, { value: 'low', label: 'Low' }, { value: 'high', label: 'High' }, { value: 'max', label: 'Max' }],
+};
+const AGY_CHOICES = {
+  model: [
+    { value: 'gemini-4-neon', label: 'Gemini 4 Neon' },
+    { value: 'gemini-4-carbon', label: 'Gemini 4 Carbon' },
+    { value: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
+    { value: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+    { value: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)' },
+    { value: 'gemini-pro-orchestrator-argon', label: 'Orchestrator (Argon)' },
+    { value: 'claude-opus-5-5', label: 'Claude Opus 5.5' },
+    { value: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5' },
+  ],
+  effort: [{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }, { value: 'xhigh', label: 'Extra' }],
+};
+
 const CLAUDE_CODE_READONLY = [
   '-p',
   '--output-format', 'json',
@@ -25,19 +47,19 @@ export const PRESETS = [
     config: {
       command: 'D:\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd',
       args: ['--profile', 'acp'],
-      configOptions: ['model=["deepseek-account","deepseek-flash"]'],
+      model: '["deepseek-account","deepseek-flash"]', choices: DSH_CHOICES,
       permissions: 'readonly', historyFiles: 'dsh', timeoutSec: 900,
     },
   },
   {
     id: 'agy-acp', label: 'Antigravity CLI（ACP）', name: 'Antigravity', color: '#1a73e8',
     description: '谷歌 Antigravity，擅长多模态和检索。先在终端运行 agy acp --login 登录。讨论时用它自己（你的 Antigravity 账号），不需要 Gemini API Key', type: 'acp', discussVia: '_self',
-    config: { command: 'agy', args: ['acp'], permissions: 'readonly', historyFiles: 'acp', timeoutSec: 900 },
+    config: { command: 'agy', args: ['acp'], choices: AGY_CHOICES, permissions: 'readonly', historyFiles: 'acp', timeoutSec: 900 },
   },
   {
     id: 'agy-app', label: 'Antigravity App 的历史（ACP）', name: 'Antigravity App', color: '#1a73e8',
     description: '读写 Antigravity 桌面 App 的对话（agy acp --app-data-dir antigravity）。用之前先关掉 Antigravity App，两边同时写同一份数据可能冲突。讨论时用它自己：每一步的一次性会话存在命令行的数据里，App 里不会多出对话，只有结论写回 App 的对话', type: 'acp', discussVia: '_self',
-    config: { command: 'agy', args: ['acp', '--app-data-dir', 'antigravity'], permissions: 'readonly', historyFiles: 'acp', timeoutSec: 900 },
+    config: { command: 'agy', args: ['acp', '--app-data-dir', 'antigravity'], choices: AGY_CHOICES, permissions: 'readonly', historyFiles: 'acp', timeoutSec: 900 },
   },
   {
     id: 'muse-whatsapp', label: 'Muse（WhatsApp）', name: 'Muse', color: '#0866ff',

@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { createServer } from '../server/index.js';
-import { pickPermission, normalizeCwd, withoutAppDataDir } from '../server/adapters/acp.js';
+import { pickPermission, normalizeCwd, withoutAppDataDir, pickChoices } from '../server/adapters/acp.js';
 import { buildArgs, remoteArgs } from '../server/adapters/claude-code.js';
 import { listDshSessions, readDshSession } from '../server/history/dsh-files.js';
 import { listClaudeSessions, readClaudeSession, projectDir } from '../server/history/claude-files.js';
@@ -35,6 +35,10 @@ process.stdin.setEncoding('utf8').on('data', (d) => {
   while ((i = buf.indexOf('\\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1); if (l.trim()) handle(JSON.parse(l)); }
 });
 process.stdin.on('end', () => process.exit(0));
+const CO = [
+  { id: 'model', category: 'model', type: 'select', options: [{ group: 'acct', name: 'Acct', options: [{ value: 'm1', name: 'M1' }, { value: 'm2', name: 'M2' }] }] },
+  { id: 'reasoning_effort', category: 'thought_level', type: 'select', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] },
+];
 async function handle(m) {
   if (!m.method) { const w = waiting.get(m.id); if (w) { waiting.delete(m.id); w(m.result); } return; }
   const ok = (result) => send({ jsonrpc: '2.0', id: m.id, result });
@@ -43,8 +47,8 @@ async function handle(m) {
   const p = m.params ?? {};
   switch (m.method) {
     case 'initialize': return ok({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, resume: {}, close: {} } }, authMethods: [] });
-    case 'session/new': { const id = 'fake-' + (db.next++); db.sessions[id] = { cwd: p.cwd, title: null, msgs: [], opts: {} }; save(db); return ok({ sessionId: id }); }
-    case 'session/resume': return db.sessions[p.sessionId] ? ok({}) : err(-32002, 'session not found');
+    case 'session/new': { const id = 'fake-' + (db.next++); db.sessions[id] = { cwd: p.cwd, title: null, msgs: [], opts: {} }; save(db); return ok({ sessionId: id, configOptions: CO }); }
+    case 'session/resume': return db.sessions[p.sessionId] ? ok({ configOptions: CO }) : err(-32002, 'session not found');
     case 'session/load': {
       const s = db.sessions[p.sessionId];
       if (!s) return err(-32002, 'session not found');
@@ -261,6 +265,10 @@ test('讨论「用它自己」：软件本体直接参加讨论，每一步一�
   // WhatsApp 不能用本体讨论（每一步都会真的发消息）
   const wa = await api('POST', '/api/agents', { name: '本体WA', type: 'whatsapp', discussVia: '_self', config: { to: '1' } });
   await assert.rejects(api('POST', '/api/discussions', { task: 't', hostId: host.id, participantIds: [wa.id] }), /WhatsApp/);
+  // 讨论改用的 API 没填 Key：开始前就说清楚，不要跑到一半报 fetch failed
+  const noKey = await api('POST', '/api/agents', { name: '没Key的API', type: 'openai', discussOnly: true, config: { baseUrl: 'https://api.example.com/v1', model: 'x' } });
+  const wa2 = await api('POST', '/api/agents', { name: '走API的WA', type: 'whatsapp', discussVia: noKey.id, config: { to: '1' } });
+  await assert.rejects(api('POST', '/api/discussions', { task: 't', hostId: host.id, participantIds: [wa2.id] }), /还没填 API Key/);
   // 接 App 数据的 agent 可以：讨论的一次性调用去掉 --app-data-dir，不在 App 里留对话
   assert.deepEqual(withoutAppDataDir(['acp', '--app-data-dir', 'antigravity', '--x']), ['acp', '--x']);
   assert.deepEqual(withoutAppDataDir(['acp', '--app-data-dir=antigravity']), ['acp']);
@@ -268,6 +276,23 @@ test('讨论「用它自己」：软件本体直接参加讨论，每一步一�
   const r2 = await api('POST', '/api/discussions', { task: 't', hostId: host.id, participantIds: [app.id], maxRounds: 1, writeBack: false });
   const d2 = await waitFor(async () => { const it = (await conv(r2.convId)).items.find((i) => i.id === r2.itemId); return it.status !== 'running' && it; });
   assert.equal(d2.status, 'done', d2.error);
+});
+
+test('ACP：选模型和推理强度；设置页能读出可选项', async () => {
+  assert.deepEqual(pickChoices([{ category: 'model', options: [{ group: 'g', options: [{ value: 'a', name: 'A' }] }] }]), { model: [{ value: 'a', label: 'A' }], effort: [] });
+  const ag = await api('POST', '/api/agents', {
+    name: '选模型ACP', type: 'acp',
+    config: { command: process.execPath, args: [FAKE_ACP], cwd: tmp, model: 'm2', effort: 'high', choices: { model: [{ value: 'm2', label: 'M2' }], bad: 'x' }, timeoutSec: 60 },
+  });
+  assert.deepEqual(ag.config.choices, { model: [{ value: 'm2', label: 'M2' }] });
+  const s = await api('POST', '/api/send', { text: '你好', agentIds: [ag.id] });
+  const c = await waitFor(async () => { const x = await conv(s.convId); return (await repliesDone(1)(x)) && x; });
+  const r = c.items.find((i) => i.type === 'reply');
+  assert.equal(r.status, 'done', r.error);
+  assert.match(r.text, /opts=\{"model":"m2","reasoning_effort":"high"\}/);
+  const ch = await api('POST', '/api/agents/choices', { ...ag, config: { ...ag.config } });
+  assert.deepEqual(ch.model.map((o) => o.value), ['m1', 'm2']);
+  assert.deepEqual(ch.effort, [{ value: 'low', label: 'Low' }, { value: 'high', label: 'High' }]);
 });
 
 test('WhatsApp：只发用户写的那一条，回复进对话；侧栏能看到聊天', async () => {
@@ -349,6 +374,11 @@ test('读 Claude Code 会话文件；日常参数带 --resume，Remote Control �
   assert.ok(!args.includes('--remote-control'));
   assert.ok(!args.includes('--no-session-persistence'), '日常对话要存盘，才能 --resume');
   assert.ok(buildArgs({ tools: 'readonly' }, undefined, true).includes('--no-session-persistence'), '讨论的一次性调用不存盘');
+  const me = buildArgs({ tools: 'readonly', model: 'opus', effort: 'max' }, 'sid-1');
+  assert.deepEqual(me.slice(me.indexOf('--model'), me.indexOf('--model') + 2), ['--model', 'opus']);
+  assert.deepEqual(me.slice(me.indexOf('--effort'), me.indexOf('--effort') + 2), ['--effort', 'max']);
+  assert.ok(remoteArgs({ effort: 'low' }, 's', 'n').includes('--effort'));
+  assert.ok(!buildArgs({ tools: 'readonly' }, 's').includes('--effort'), '默认不传');
   const ra = remoteArgs({ tools: 'readonly' }, 'sid-1', '工作台：标题');
   assert.deepEqual(ra.slice(0, 4), ['--resume', 'sid-1', '--remote-control', '工作台：标题']);
   assert.ok(ra.includes('--disallowedTools') && ra.includes('--no-chrome'));

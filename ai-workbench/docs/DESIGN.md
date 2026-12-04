@@ -58,6 +58,9 @@ v0.1 的接法（v0.2 改成下面「历史记录互通」里的方式）：
 - 讨论通道（不留历史）：讨论的每一轮走各家 API（Claude API、DeepSeek API、Gemini API、Meta Model API），不在软件里留会话。讨论结束后，只把「任务 + 最终方案」经日常通道发给每个参与者一条，让它们记住结论。
 - 讨论也可以「用它自己」（`discussVia: '_self'`）：软件本体直接参加讨论，用它自己的登录 / 订阅，每一步开一个一次性会话（不进工作台对话对应的那个会话），结论照样写回。Claude、dsh、Antigravity 默认都这样（用户自己的 Claude 订阅 / dsh 桌面版账号 / Antigravity 账号，不需要另外计费的 API Key）。一次性会话：Claude Code 加 `--no-session-persistence` 不存盘；dsh 的不出现在桌面版侧栏；Antigravity 的存在 `~/.gemini/antigravity-cli`，App 读的是 `~/.gemini/antigravity`，所以 App 里看不到（实测）；工作台侧栏「Antigravity」的历史里能看到。只有 Muse 讨论时还得走 API。WhatsApp（每一步都会真的发消息）不能这样用。接 App 数据的「Antigravity App」（带 `--app-data-dir`）也用它自己：讨论的一次性调用去掉 `--app-data-dir`，会话存进命令行的数据，App 里不多出对话；只有写回的结论进 App 里那个对话（写回前要关掉 App）。
 
+- 模型和推理强度：Claude Code 用 `--model` / `--effort`（low～max）。ACP 的会话打开或新建时会返回 `configOptions`，按 category 找到 `model` 和 `thought_level` 那两项的 id（dsh 是 `model` / `reasoning_effort`，Antigravity 是 `model` / `thought_level`），每次开始前用 `session/set_config_option` 设。可选值实测（2026-12-04）：dsh 模型 DeepSeek-V4.1-Flash / V4-Pro，强度 off / low / high / max；Antigravity 模型 Gemini 4 Neon / Carbon / Hydrogen、Orchestrator 三种、Claude Opus / Sonnet 5.5，强度 low / medium / high / xhigh。设置页「读取可选项」只读打开最近的已有会话读这份列表，不发消息。
+- 网络：Node 的 fetch 默认不走代理，Muse API 曾因此 `fetch failed`（连 api.meta.ai 超时）。启动时调用 `http.setGlobalProxyFromEnv()`，按 `HTTPS_PROXY` / `NO_PROXY` 走。
+
 **工作台里的对应关系**
 - 一个工作台对话里，每个 agent 对应一个自己的原生会话（会话 id 记在工作台），只有发给它的消息和它的回答进这个会话。
 - 侧栏新增「各 agent 的历史」：列出原生会话，点开查看，选「接着聊」就在工作台里续这个会话。

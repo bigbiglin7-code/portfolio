@@ -97,6 +97,13 @@ export function createServer({ dataDir = DATA_DIR, whatsapp } = {}) {
     return { models: await adapter.listModels({ config: draft.config, signal: AbortSignal.timeout(20000) }) };
   });
 
+  route('POST', '/api/agents/choices', async ({ body }) => {
+    const draft = agents.resolveDraft({ ...body, name: body.name || 'x' });
+    const adapter = getAdapter(draft.type);
+    if (!adapter.listChoices) throw httpError(400, '这种类型不支持读取可选项');
+    return adapter.listChoices({ config: draft.config, signal: AbortSignal.timeout(180000) });
+  });
+
   // 各 agent 自己软件里的历史（侧栏）
   route('GET', '/api/agents/([\\w-]+)/sessions', async ({ params }) => {
     const { agent, adapter } = historyAdapter(params[0]);
@@ -273,6 +280,8 @@ function accessLinks(token, req) {
 
 // 直接运行时启动
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // 各家 API 的请求（fetch）默认不走代理：按 HTTPS_PROXY / NO_PROXY 环境变量走（Node 24+）
+  if (typeof http.setGlobalProxyFromEnv === 'function') http.setGlobalProxyFromEnv();
   const { server, config } = createServer();
   server.listen(PORT, HOST, () => {
     console.log(`\nAI 工作台已启动：http://localhost:${PORT}`);

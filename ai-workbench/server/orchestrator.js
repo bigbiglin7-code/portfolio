@@ -91,6 +91,10 @@ export class Orchestrator {
     } catch (e) {
       if (sig.aborted && !signal?.aborted) throw new Error(`超时（${timeoutMs / 1000} 秒没有回应）`);
       if (signal?.aborted) throw new Error('已取消');
+      if (e?.message === 'fetch failed') {
+        const why = e.cause?.code || e.cause?.message || '';
+        throw new Error(`连不上服务${why ? `（${why}）` : ''}。在国内要走代理：设置环境变量 HTTPS_PROXY（比如 http://127.0.0.1:7897）后重启工作台`);
+      }
       throw e;
     }
   }
@@ -276,6 +280,9 @@ export class Orchestrator {
       if (!v) throw httpError(400, `「${agent.name}」的「讨论时改用」指向的 agent 不存在了，到设置里重新选`);
       if (!v.enabled) throw httpError(400, `「${agent.name}」讨论时改用的「${v.name}」已停用`);
       if (this.#isNative(v)) throw httpError(400, `讨论要走 API：「${agent.name}」讨论时改用的「${v.name}」也是软件本体`);
+      if (v.type === 'openai' && !v.config.apiKey && !/\/\/(localhost|127\.|\[::1\])/.test(v.config.baseUrl ?? '')) {
+        throw httpError(400, `「${agent.name}」讨论时改用的「${v.name}」还没填 API Key。到 设置 → ${v.name} 填上，或者讨论时不选「${agent.name}」`);
+      }
       return v;
     }
     if (this.#isNative(agent)) {

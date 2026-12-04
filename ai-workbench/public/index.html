@@ -78,7 +78,7 @@
       <fieldset><legend>参与成员</legend><div id="discuss-members" class="checks"></div></fieldset>
       <label>最多几轮<input type="number" name="rounds" min="1" max="5" value="3"></label>
       <label class="inline"><input type="checkbox" name="writeBack" checked> 结束后把「任务 + 最终方案」发给每个软件本体参与者一条，让它记住</label>
-      <p class="hint">讨论的每一轮都走各家 API（软件本体用它的「讨论时改用」代答），不在 Claude Code、dsh 等软件里留会话。每轮：成员评审 → 全员同意就结束，否则主持人修改。到最大轮数后主持人出最终版，并列出仍有分歧的点。</p>
+      <p class="hint">软件本体按它的「讨论时改用」参加：选「用它自己」就用你自己的登录 / 订阅，每一步开一次性会话（不进你和它的对话）；选了 API 就由 API 代答。每轮：成员评审 → 全员同意就结束，否则主持人修改。到最大轮数后主持人出最终版，并列出仍有分歧的点。</p>
       <div class="dlg-btns">
         <button value="cancel" class="btn ghost" formnovalidate>取消</button>
         <button value="ok" class="btn primary">开始</button>

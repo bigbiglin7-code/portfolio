@@ -22,8 +22,14 @@ export default {
     { key: 'args', label: '参数（每行一个）', type: 'lines', help: 'dsh：--profile 和 acp 两行；Antigravity：acp 一行' },
     { key: 'cwd', label: '工作目录（新会话建在这里）', type: 'text', placeholder: 'D:\\AI工作区', help: '留空用你的用户目录' },
     {
-      key: 'configOptions', label: '会话选项（每行 id=值）', type: 'lines',
-      help: '每次开始前设置。dsh 用桌面版登录的账号：model=["deepseek-account","deepseek-flash"]',
+      key: 'model', label: '模型', type: 'choice', fetch: true, options: [{ value: '', label: '默认（按它自己的设置）' }],
+      help: '点「读取可选项」从软件里读出它能用的模型和推理强度（只读打开一个已有会话，不发消息）',
+    },
+    { key: 'effort', label: '推理强度', type: 'choice', fetch: true, options: [{ value: '', label: '默认（按它自己的设置）' }] },
+    { key: 'choices', type: 'choices' },
+    {
+      key: 'configOptions', label: '其他会话选项（每行 id=值，可空）', type: 'lines',
+      help: '每次开始前设置，在模型和推理强度之前',
     },
     {
       key: 'permissions', label: '它要做的操作', type: 'select', default: 'readonly',
@@ -59,9 +65,10 @@ export default {
       },
     }), signal, async (c) => {
       let fresh = !sessionId;
+      let available;
       if (sessionId) {
         try {
-          await openExisting(c, sessionId, session.cwd || cwd, signal);
+          available = (await openExisting(c, sessionId, session.cwd || cwd, signal))?.configOptions;
         } catch (e) {
           // 会话被删了：新开一个，把历史压成一段带过去
           if (!/not found|unknown|不存在|no such/i.test(String(e.message))) throw e;
@@ -72,8 +79,9 @@ export default {
       if (!sessionId) {
         const r = await c.request('session/new', { cwd, mcpServers: [] }, { signal, timeoutMs: 120000 });
         sessionId = r.sessionId;
+        available = r.configOptions;
       }
-      await applyOptions(c, sessionId, config, signal);
+      await applyOptions(c, sessionId, config, signal, available);
 
       const prompt = fresh ? flatten(system, messages) : String(messages.at(-1)?.content ?? '');
       collecting = true;
@@ -95,6 +103,30 @@ export default {
         sessionId,
         usage: u ? { input: u.inputTokens ?? u.input_tokens, output: u.outputTokens ?? u.output_tokens } : undefined,
       };
+    });
+  },
+
+  // 设置页「读取可选项」：可选的模型和推理强度。只读打开最近的已有会话（不发消息、不新建对话），
+  // 读它的 configOptions；一个已有会话都打不开才新建一个空会话。App 的数据不碰（去掉 --app-data-dir）
+  async listChoices({ config, signal }) {
+    const cfg = { ...config, args: withoutAppDataDir(config.args) };
+    return withAcp(clientOpts(cfg), signal, async (c) => {
+      const close = (sessionId) => (c.can('close') ? c.request('session/close', { sessionId }, { timeoutMs: 10000 }).catch(() => {}) : null);
+      let sessions = [];
+      if (c.can('list')) {
+        try { sessions = (await c.request('session/list', {}, { signal, timeoutMs: 60000 })).sessions ?? []; } catch { /* 新建 */ }
+      }
+      sessions.sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
+      for (const s of sessions.slice(0, 3)) {
+        try {
+          const r = await openExisting(c, s.sessionId, normalizeCwd(s.cwd) || workDir(cfg), signal);
+          await close(s.sessionId);
+          if (r?.configOptions) return pickChoices(r.configOptions);
+        } catch { /* 比如被 dsh 桌面版占着：试下一个 */ }
+      }
+      const r = await c.request('session/new', { cwd: workDir(cfg), mcpServers: [] }, { signal, timeoutMs: 120000 });
+      await close(r.sessionId);
+      return pickChoices(r.configOptions);
     });
   },
 
@@ -190,8 +222,25 @@ async function openExisting(c, sessionId, cwd, signal) {
   throw new Error('这个 agent 不支持接着旧会话聊（没有 session/resume 或 session/load）');
 }
 
-async function applyOptions(c, sessionId, config, signal) {
-  for (const line of config.configOptions ?? []) {
+// ACP 的 configOptions → 设置页的下拉选项（dsh 的模型是分组的，摊平）
+export function pickChoices(configOptions = []) {
+  const flat = (list = []) => list.flatMap((o) => (Array.isArray(o.options) ? flat(o.options) : [{ value: String(o.value), label: String(o.name ?? o.value) }]));
+  const get = (cat) => flat(configOptions.find((o) => o.category === cat)?.options);
+  return { model: get('model'), effort: get('thought_level') };
+}
+
+const CHOICE_CATEGORY = { model: ['model', '模型'], effort: ['thought_level', '推理强度'] };
+
+async function applyOptions(c, sessionId, config, signal, available) {
+  const lines = [...(config.configOptions ?? [])];
+  for (const [key, [cat, label]] of Object.entries(CHOICE_CATEGORY)) {
+    const v = String(config[key] ?? '').trim();
+    if (!v) continue;
+    const opt = (available ?? []).find((o) => o.category === cat);
+    if (!opt) throw new Error(`这个 agent 不支持选${label}，到设置里改回「默认」`);
+    lines.push(`${opt.id}=${v}`);
+  }
+  for (const line of lines) {
     const i = line.indexOf('=');
     if (i <= 0) continue;
     const configId = line.slice(0, i).trim();

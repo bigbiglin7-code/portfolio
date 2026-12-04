@@ -54,7 +54,25 @@ export default {
       help: '点了会在电脑上开一个 Claude Code 窗口（claude --resume … --remote-control），窗口开着时会话出现在 Claude App 的 Code 标签。窗口开着期间工作台暂停往这个会话里发',
     },
     { key: 'rcName', label: 'Claude App 里显示的名字前缀', type: 'text', default: 'AI 工作台' },
-    { key: 'model', label: '模型（可空）', type: 'text', placeholder: '留空用 Claude Code 的默认模型' },
+    {
+      key: 'model', label: '模型', type: 'choice',
+      options: [
+        { value: '', label: '默认（按 Claude Code 自己的设置）' },
+        { value: 'fable', label: 'Fable（最强，额度用得快）' },
+        { value: 'opus', label: 'Opus' },
+        { value: 'sonnet', label: 'Sonnet' },
+        { value: 'haiku', label: 'Haiku（快、省额度）' },
+      ],
+      help: '用订阅登录时消耗的是订阅额度',
+    },
+    {
+      key: 'effort', label: '推理强度', type: 'choice',
+      options: [
+        { value: '', label: '默认（按 Claude Code 自己的设置）' },
+        { value: 'low', label: 'low' }, { value: 'medium', label: 'medium' }, { value: 'high', label: 'high' },
+        { value: 'xhigh', label: 'xhigh' }, { value: 'max', label: 'max（最慢、最费额度）' },
+      ],
+    },
     { key: 'extraArgs', label: '额外参数（每行一个）', type: 'lines' },
     { ...TIMEOUT_FIELD, default: 600 },
   ],
@@ -114,6 +132,7 @@ export function buildArgs(config, sessionId, oneOff = false) {
   if (oneOff) args.push('--no-session-persistence');
   if (config.tools !== 'default') args.push(...READONLY_ARGS);
   if (config.model) args.push('--model', config.model);
+  if (config.effort) args.push('--effort', config.effort);
   if (sessionId) args.push('--resume', sessionId);
   args.push(...(config.extraArgs ?? []));
   return args;
@@ -124,6 +143,7 @@ export function remoteArgs(config, sessionId, name) {
   const args = ['--resume', sessionId, '--remote-control', name];
   if (config.tools !== 'default') args.push(...READONLY_ARGS, '--no-chrome');
   if (config.model) args.push('--model', config.model);
+  if (config.effort) args.push('--effort', config.effort);
   return args;
 }
 
