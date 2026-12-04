@@ -90,7 +90,7 @@ npm start
 npm test
 ```
 
-环境变量：`PORT`（默认 8787）、`HOST`（默认 0.0.0.0）、`WORKBENCH_DATA`（数据目录）。
+环境变量：`PORT`（默认 8787）、`HOST`（默认 0.0.0.0）、`WORKBENCH_DATA`（数据目录）、`WHATSAPP_PROXY`（WhatsApp 走的代理，默认用 `HTTPS_PROXY`；国内直连不通，要开代理）、`WHATSAPP_DEBUG=1`（WhatsApp 详细日志，排查用）。
 
 ### 加一种新的接入方式
 

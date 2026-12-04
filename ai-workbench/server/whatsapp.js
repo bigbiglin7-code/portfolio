@@ -6,6 +6,7 @@
 // 登录信息存在 data/whatsapp/auth；只记录被设成 agent 的那几个聊天（data/whatsapp/messages.jsonl）。
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
 
 const MAX_LOG = 2000;
@@ -38,6 +39,55 @@ function editInfo(message) {
   const pm = message?.protocolMessage ?? message?.editedMessage?.message?.protocolMessage;
   if (pm?.editedMessage && pm.key?.id) return { editOf: pm.key.id, text: extractText(pm.editedMessage) };
   return null;
+}
+
+// 代理：WHATSAPP_PROXY（填 off 表示不用代理），否则用系统的 HTTPS_PROXY / HTTP_PROXY
+export function proxyUrl(env = process.env) {
+  const v = String(env.WHATSAPP_PROXY ?? env.HTTPS_PROXY ?? env.https_proxy ?? env.HTTP_PROXY ?? env.http_proxy ?? '').trim();
+  return !v || v.toLowerCase() === 'off' ? null : v;
+}
+
+async function proxyAgent() {
+  const url = proxyUrl();
+  if (!url) return null;
+  try {
+    const { HttpsProxyAgent } = await import('https-proxy-agent');
+    return new HttpsProxyAgent(url);
+  } catch {
+    throw new Error('没装代理组件：在工作台目录运行 npm install');
+  }
+}
+
+// 从 web.whatsapp.com 读当前网页版的版本号（走代理；Node 自带的 fetch 不认代理环境变量）
+function waWebVersion(agent) {
+  return new Promise((resolve, reject) => {
+    const req = https.get('https://web.whatsapp.com/sw.js', {
+      agent: agent ?? undefined,
+      headers: { 'sec-fetch-site': 'none', 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' },
+      timeout: 10000,
+    }, (res) => {
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`HTTP ${res.statusCode}`)); }
+      let body = '';
+      res.setEncoding('utf8').on('data', (d) => { body += d; }).on('end', () => {
+        const m = body.match(/\\?"client_revision\\?":\s*(\d+)/);
+        return m ? resolve([2, 3000, Number(m[1])]) : reject(new Error('没找到版本号'));
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+  });
+}
+
+// 排查用：设环境变量 WHATSAPP_DEBUG=1，组件的详细日志写进 data/whatsapp/debug.log
+function fileLogger(file, bindings = {}) {
+  const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'fatal'];
+  const write = (level) => (obj, msg) => {
+    const rec = { t: new Date().toISOString(), level, ...bindings, ...(typeof obj === 'object' ? obj : { msg: obj }), ...(msg ? { msg } : {}) };
+    try { fs.appendFileSync(file, `${JSON.stringify(rec, (k, v) => (typeof v === 'bigint' ? String(v) : v)).slice(0, 4000)}\n`); } catch { /* 忽略 */ }
+  };
+  const logger = { level: 'debug', child: (b) => fileLogger(file, { ...bindings, ...b }) };
+  for (const l of LEVELS) logger[l] = l === 'trace' ? () => {} : write(l);
+  return logger;
 }
 
 const silentLogger = {
@@ -96,16 +146,27 @@ export class WhatsAppLink extends EventEmitter {
     }
     fs.mkdirSync(this.authDir, { recursive: true });
     const { state, saveCreds } = await B.useMultiFileAuthState(this.authDir);
-    let version;
-    try { version = (await B.fetchLatestBaileysVersion()).version; } catch { /* 用库自带的版本号 */ }
     this.#set({ status: 'connecting', qr: null, error: null });
+    const agent = await proxyAgent();
+    // 必须报 WhatsApp 网页版当前的版本号；组件自带的版本号一旧，手机扫码时就会提示「检查网络并重试」
+    let version = await waWebVersion(agent).catch(() => null);
+    if (!version) {
+      try {
+        version = (await Promise.race([
+          B.fetchLatestWaWebVersion(),
+          new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 8000).unref()),
+        ])).version;
+      } catch { /* 用库自带的版本号 */ }
+    }
     const sock = B.default({
       auth: state,
-      logger: silentLogger,
+      logger: process.env.WHATSAPP_DEBUG ? fileLogger(path.join(this.dir, 'debug.log'), { version: version?.join('.'), proxy: !!agent }) : silentLogger,
       browser: B.Browsers?.windows?.('Desktop') ?? ['AI 工作台', 'Chrome', '1.0'],
       syncFullHistory: false,
       markOnlineOnConnect: false,
       ...(version ? { version } : {}),
+      // 走代理（国内直连 WhatsApp 不通）
+      ...(agent ? { agent, fetchAgent: agent } : {}),
     });
     this.sock = sock;
     sock.ev.on('creds.update', saveCreds);
