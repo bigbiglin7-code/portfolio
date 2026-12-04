@@ -64,8 +64,9 @@ test('首次启动：4 个软件本体 + 4 个讨论用 API，Key 不外泄', as
   assert.equal(byId.dsh.type, 'acp');
   assert.equal(byId.antigravity.type, 'acp');
   assert.equal(byId.muse.type, 'whatsapp');
-  // 软件本体讨论时改用的 API agent 都存在，且不出现在发消息的勾选里
-  for (const id of ['claude', 'dsh', 'antigravity', 'muse']) {
+  // Antigravity 讨论时用它自己（用户的 Antigravity 账号）；其余改用的 API agent 都存在，且不出现在发消息的勾选里
+  assert.equal(byId.antigravity.discussVia, '_self');
+  for (const id of ['claude', 'dsh', 'muse']) {
     const via = byId[byId[id].discussVia];
     assert.ok(via, `${id} 的讨论代答 ${byId[id].discussVia}`);
     assert.equal(via.discussOnly, true);

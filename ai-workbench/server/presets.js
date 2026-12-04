@@ -31,7 +31,7 @@ export const PRESETS = [
   },
   {
     id: 'agy-acp', label: 'Antigravity CLI（ACP）', name: 'Antigravity', color: '#1a73e8',
-    description: '谷歌 Antigravity，擅长多模态和检索。先在终端运行 agy acp --login 登录', type: 'acp', discussVia: 'gemini-api',
+    description: '谷歌 Antigravity，擅长多模态和检索。先在终端运行 agy acp --login 登录。讨论时用它自己（你的 Antigravity 账号），不需要 Gemini API Key', type: 'acp', discussVia: '_self',
     config: { command: 'agy', args: ['acp'], permissions: 'readonly', historyFiles: 'acp', timeoutSec: 900 },
   },
   {

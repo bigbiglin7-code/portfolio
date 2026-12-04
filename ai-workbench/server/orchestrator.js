@@ -4,6 +4,7 @@ import { newId } from './store.js';
 import * as P from './prompts.js';
 
 const HISTORY_LIMIT = 20; // 每个 agent 带上的历史消息条数
+export const SELF_VIA = '_self'; // agent.discussVia 的特殊值：讨论时用软件本体自己（一次性会话）
 
 export class Orchestrator {
   constructor({ store, agents, events }) {
@@ -265,6 +266,14 @@ export class Orchestrator {
 
   // 讨论走 API：软件本体用它的「讨论时改用」agent 代答，不在软件里留会话
   #viaFor(agent) {
+    // 「用本体讨论」：直接调软件本体（用它自己的登录 / 订阅），每一步开一个一次性会话
+    if (agent.discussVia === SELF_VIA) {
+      if (agent.type === 'whatsapp') throw httpError(400, `「${agent.name}」走 WhatsApp，讨论时每一步都会真的发消息，不能用本体讨论`);
+      if ((agent.config?.args ?? []).some((x) => /^--app[-_]data[-_]dir/.test(x))) {
+        throw httpError(400, `「${agent.name}」接的是 App 的数据，用本体讨论会在 App 里留一堆一次性对话。改用不带 --app-data-dir 的 agent（比如「Antigravity」）`);
+      }
+      return agent;
+    }
     if (agent.discussVia) {
       const v = this.agents.get(agent.discussVia);
       if (!v) throw httpError(400, `「${agent.name}」的「讨论时改用」指向的 agent 不存在了，到设置里重新选`);

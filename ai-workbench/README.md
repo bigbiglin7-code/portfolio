@@ -35,9 +35,9 @@
 | dsh | DeepSeek Harness 的 ACP 模式（`dsh.cmd --profile acp`） | 装好 DeepSeek Harness 桌面版并登录。预设的命令路径是 `D:\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`，装在别处就改一下 |
 | Antigravity | Antigravity CLI 的 ACP 模式（`agy acp`） | 装好 Antigravity CLI（`agy`），在终端里运行一次 `agy acp --login` 用谷歌账号登录 |
 | Muse | 你自己的 WhatsApp（工作台当「已关联设备」，通过 `tools/wa-bridge` 小程序连接） | 先编译一次桥接程序（见下面「WhatsApp 桥接程序」），再到 设置 → **WhatsApp** → 用手机 WhatsApp 扫码。Muse 的对象已经填好 `muse` |
-| Claude API / DeepSeek API / Gemini API / Muse API | 各家 API（讨论用） | 申请 API Key 填进去；点「拉取模型列表」选最新的模型 |
+| Claude API / DeepSeek API / Gemini API / Muse API | 各家 API（讨论用） | 要用哪个就申请哪个的 API Key 填进去（Gemini API 只有「Antigravity App」那种不能用本体讨论的 agent 才需要）；点「拉取模型列表」选最新的模型 |
 
-每个都可以点 **测试连接** 确认能用。每个软件本体 agent 的设置里有「讨论时用」，指向它讨论时换用的 API agent。
+每个都可以点 **测试连接** 确认能用。每个软件本体 agent 的设置里有「讨论时用」，指向它讨论时换用的 API agent，或者选「用它自己」：直接用软件本体（它自己的登录 / 订阅），每一步开一个一次性会话。**Antigravity 默认用它自己**，讨论不需要 Gemini API Key。
 
 想加别的（Kimi、ChatGPT、其他支持 ACP 的 agent、自己写的程序……）：设置页左下选模板 → 添加 → 保存。
 

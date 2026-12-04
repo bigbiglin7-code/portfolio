@@ -675,7 +675,7 @@
     const type = S.types.find((t) => t.type === a.type);
     const viaOptions = S.agents.filter((x) => x.id !== a.id && !S.types.find((t) => t.type === x.type)?.native);
     const viaHelp = type?.native
-      ? '软件本体参加讨论时，每一轮改用这个 API agent 代答，不在软件里留会话；讨论完只把结论发回软件。不选就不能参加讨论'
+      ? '软件本体参加讨论时，每一轮改用这个 API agent 代答，不在软件里留会话；讨论完只把结论发回软件。选「用它自己」就直接用它的登录 / 订阅，每一步开一个一次性会话（dsh 的不会出现在桌面版侧栏；Antigravity 的存在命令行的数据里，App 可能在「CLI Project」下列出；Claude Code 的会出现在 claude --resume 列表里）。不选就不能参加讨论'
       : '一般留空（API agent 自己就能讨论）';
     form.innerHTML = `
       <h4>${a.id ? `编辑：${esc(a.name)}` : '添加新 agent'}</h4>
@@ -687,7 +687,7 @@
         <label for="f-enabled">启用</label><input id="f-enabled" name="enabled" type="checkbox" ${a.enabled !== false ? 'checked' : ''}>
         <label for="f-discussOnly">只在讨论中用</label><input id="f-discussOnly" name="discussOnly" type="checkbox" ${a.discussOnly ? 'checked' : ''} title="勾上后不出现在发消息的勾选里，只给软件本体讨论时代答">
         <label for="f-discussVia">讨论时改用</label>
-        <div><select id="f-discussVia" name="discussVia"><option value="">（不改用）</option>${viaOptions.map((x) => `<option value="${x.id}" ${x.id === a.discussVia ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select><small class="help">${esc(viaHelp)}</small></div>
+        <div><select id="f-discussVia" name="discussVia"><option value="">（不改用）</option>${type?.native && a.type !== 'whatsapp' ? `<option value="_self" ${a.discussVia === '_self' ? 'selected' : ''}>用它自己（一次性会话，用它的登录 / 订阅）</option>` : ''}${viaOptions.map((x) => `<option value="${x.id}" ${x.id === a.discussVia ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select><small class="help">${esc(viaHelp)}</small></div>
         <label for="f-type">接入类型</label>
         <select id="f-type" name="type">${S.types.map((t) => `<option value="${t.type}" ${t.type === a.type ? 'selected' : ''}>${esc(t.label)}</option>`).join('')}</select>
       </div>
@@ -1024,7 +1024,7 @@
       const p = S.presets.find((x) => x.id === $('#preset-select').value);
       editAgent({
         id: null, name: p.name, color: p.color, description: p.description ?? '', persona: '', enabled: true,
-        discussOnly: !!p.discussOnly, discussVia: S.agents.some((x) => x.id === p.discussVia) ? p.discussVia : '',
+        discussOnly: !!p.discussOnly, discussVia: p.discussVia === '_self' || S.agents.some((x) => x.id === p.discussVia) ? p.discussVia : '',
         type: p.type, config: structuredClone(p.config),
       });
       $('#f-name').focus();

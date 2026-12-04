@@ -236,6 +236,35 @@ test('讨论走 API 代答，结束后把结论写回软件本体的原生会话
   assert.deepEqual((await conv(r2.convId)).items.find((i) => i.id === d2.id).memos, []);
 });
 
+test('讨论「用它自己」：软件本体直接参加讨论，每一步一次性会话，结论再写回', async () => {
+  const host = await api('POST', '/api/agents', { name: 'API丙', type: 'mock', config: { delayMs: 10 } });
+  const self = await api('POST', '/api/agents', {
+    name: '本体ACP', type: 'acp', discussVia: '_self',
+    config: { command: process.execPath, args: [FAKE_ACP], cwd: tmp, permissions: 'readonly', historyFiles: 'acp', timeoutSec: 60 },
+  });
+  assert.equal(self.discussVia, '_self');
+  const r = await api('POST', '/api/discussions', { task: '选个周末去处', hostId: host.id, participantIds: [self.id], maxRounds: 2 });
+  const d = await waitFor(async () => {
+    const it = (await conv(r.convId)).items.find((i) => i.id === r.itemId);
+    return it.status !== 'running' && it.memos?.length && it.memos.every((m) => m.status !== 'pending') && it;
+  });
+  assert.equal(d.status, 'done', d.error);
+  assert.deepEqual(d.via, {}, '没有代答');
+  const critique = d.steps.find((s) => s.kind === 'critique');
+  assert.equal(critique.agentId, self.id);
+  assert.ok(!critique.via);
+  assert.match(critique.text, /ACP\[fake-\d+#1\]/, '本体自己答，而且是新开的一次性会话');
+  assert.deepEqual(d.memos.map((m) => [m.agentId, m.status]), [[self.id, 'done']]);
+  const sid = (await conv(r.convId)).sessions[self.id].id;
+  assert.notEqual(sid, critique.text.match(/ACP\[(fake-\d+)#/)[1], '结论写进对话自己的会话，不是讨论用的一次性会话');
+
+  // WhatsApp 和接 App 数据的 agent 不能用本体讨论
+  const wa = await api('POST', '/api/agents', { name: '本体WA', type: 'whatsapp', discussVia: '_self', config: { to: '1' } });
+  await assert.rejects(api('POST', '/api/discussions', { task: 't', hostId: host.id, participantIds: [wa.id] }), /WhatsApp/);
+  const app = await api('POST', '/api/agents', { name: '本体App', type: 'acp', discussVia: '_self', config: { command: process.execPath, args: [FAKE_ACP, '--app-data-dir', 'x'] } });
+  await assert.rejects(api('POST', '/api/discussions', { task: 't', hostId: host.id, participantIds: [app.id] }), /App 的数据/);
+});
+
 test('WhatsApp：只发用户写的那一条，回复进对话；侧栏能看到聊天', async () => {
   const muse = await api('POST', '/api/agents', { name: 'Muse测试', type: 'whatsapp', config: { to: '+86 138-0000-0000', quietSec: 1 } });
   const s = await api('POST', '/api/send', { text: '今天练什么', agentIds: [muse.id] });
