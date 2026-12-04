@@ -66,7 +66,7 @@ export class AcpClient {
     if (!p) return;
     this.pending.delete(msg.id);
     if (msg.error) {
-      const e = new Error(msg.error.message || `ACP 错误 ${msg.error.code}`);
+      const e = new Error(acpErrorText(msg.error));
       e.code = msg.error.code;
       e.data = msg.error.data;
       p.reject(e);
@@ -164,6 +164,16 @@ export async function withAcp(opts, signal, fn) {
 }
 
 // 没登录时给出能照做的提示
+// 「Internal error」这种笼统的报错，把 data.details 里的具体原因带上；常见的再翻成人话
+export function acpErrorText(err) {
+  const base = err?.message || `ACP 错误 ${err?.code}`;
+  const details = typeof err?.data === 'string' ? err.data : err?.data?.details ?? err?.data?.message;
+  if (/already owned by an active write handle/i.test(String(details))) {
+    return '这个会话被 dsh 桌面版占着（桌面版这次运行中打开过的会话，切到别的会话也不会放开），两边不能同时写。关掉桌面版后再发';
+  }
+  return details && !base.includes(details) ? `${base}：${details}` : base;
+}
+
 function explainAuth(e, client) {
   const msg = String(e?.message ?? '');
   if (e?.code === -32000 || /auth|login|unauthenticated|credential/i.test(msg)) {

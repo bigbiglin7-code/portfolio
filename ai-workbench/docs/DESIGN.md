@@ -65,17 +65,19 @@ v0.1 的接法（v0.2 改成下面「历史记录互通」里的方式）：
 
 **在用户电脑上实测的结果（2026-12-04）**
 
-为了少在各软件里留测试对话，每项只发了用户同意的条数（dsh 1 条，agy 2 条，WhatsApp 0 条）。
+为了少在各软件里留测试对话，每项只发了用户同意的条数（第一轮：dsh 1 条，agy 2 条，WhatsApp 0 条；第二轮：agy App 1 条，Muse 2 条，Claude 1 条 + 用户在 App 里 1 条，dsh 0 条——被桌面版挡住了）。
 
 1. **dsh 桌面版与 ACP 是否共用会话：部分成立。**
    - 已验证：ACP 模式和桌面版读写同一个 `~/.dsh/sessions`。`session/list` 能列出桌面版建的会话；工作台用 `session/resume` 接着桌面版的会话聊可以；工作台新开的会话也写进了这个目录。
    - 已验证（反方向不通）：**桌面版侧栏只显示它自己登记过的会话**。登记表在 `~/.dsh/storages/workspace.json`（每个工作区一个 `sessionIds` 列表），ACP 或命令行新建的会话不会登记，所以就算把对应文件夹加成工作区也看不到（实测加了 `D:\dsh-workspace` 后，侧栏只有一个「新会话」）。工作台不去改这个文件，因为桌面版运行时会覆盖它。
-   - 未验证：工作台续了桌面版的旧会话以后，桌面版打开这个会话能不能看到新增的那几条。
+   - 已验证（第二轮，用户在桌面版新开了会话「问候」）：**桌面版开着时，工作台写不进它打开过的会话。** dsh 返回 `Internal error`，具体原因是 `session ... is already owned by an active write handle`；用户在桌面版切到别的会话后再试，还是一样——桌面版这次运行中打开过的会话会一直占着。所以「接着桌面版的会话聊」只在桌面版关着时可行。工作台现在把这个报错翻成人话（`acpErrorText`），其他 ACP 报错也会带上 `data.details`。
+   - 未验证：桌面版关掉、工作台续了它的会话以后，再打开桌面版能不能看到新增的那几条（用户当时正在用桌面版干活，没关）。
    - 另外：新会话默认走 `deepseek-official`，要 API Key；要用桌面版登录的账号，得设置会话选项 `model=["deepseek-account","deepseek-flash"]`（预设里已经写好）。dsh 的 ACP 不支持 `session/load`，所以工作台直接读会话文件（zstd 压缩的 jsonl）来显示历史。
 2. **agy acp：列表、续聊、读历史都可以；没有官方「导入」命令。**
    - 已验证：`session/new` → `session/list`（`agy` 命令行自己的列表里也看得到）→ `session/resume` 续聊 → `session/load` 读出完整历史。agy 1.5.23 装在 `D:\agy`。
    - App 旧对话：agy 没有导入命令，但 `agy acp --app-data-dir antigravity` 可以直接读写 App 的数据目录（`~/.gemini/antigravity`）。实测在 App 关闭时列出了 App 里的 32 个对话，并读出了内容。读的时候 agy 会在 App 目录里写一些缓存和日志（测试前已备份到 `D:\backup\antigravity-app-data-20261204`）。所以不复制数据，改成多一个预设「Antigravity App 的历史」直接接 App 的数据；用前要关掉 App。
-   - 未验证：在工作台里续了 App 的旧对话以后，再打开 App 能不能看到新的消息。
+   - 已验证（第二轮）：App 关着时，工作台用「Antigravity App」agent 续了 App 里的旧对话「ai-trio t-20261201-085703-96ro」，发「工作台测试：请只回复「收到」」，26 秒后回「收到」。
+   - 待用户确认：再打开 App，这个对话里能不能看到这一问一答。
    - agy 返回的工作目录有时是 URL 形式（`/d%3A/...`），工作台会转回 `D:\...` 再显示和续聊。
 3. **Claude Code + Remote Control：可以，但要开一个交互窗口。**（用户先处理了账号「on hold」的问题，之后实测，Claude Code 2.1.322）
    - 已验证：工作台用 `claude -p --output-format json`（新会话）和 `--resume <id>`（续聊）对话正常，会话列表、读历史都可以。
@@ -83,7 +85,9 @@ v0.1 的接法（v0.2 改成下面「历史记录互通」里的方式）：
    - 已验证（可以）：`claude --resume <id> --remote-control <名字>` 交互模式会带着全部历史启动 Remote Control，用户确认在 Claude App 的 Code 标签里看得到这个会话。
    - 所以做法是：日常仍用 `-p`；对话顶栏和历史预览里有「在 Claude App 里接着聊」按钮，点了在电脑上开一个这样的窗口（用 `Start-Process`，这样窗口有真正的控制台）。窗口开着时，工作台拒绝往这个会话里发，避免两边同时写；关掉窗口后，工作台接着聊时 Claude 记得窗口里聊过的内容，但工作台的对话页不会显示那几条。
    - 窗口沿用只读设置（禁止改文件、跑命令，并加 `--no-chrome`），而且会去掉从 Claude Code 继承的 `CLAUDE_CODE_CHILD_SESSION` 等环境变量，否则会话记录不会保存。
-   - 未验证：在 Claude App 里发消息、关窗口后工作台再续聊这一整圈（测试时只在 App 里看了，没发消息）。
+   - 已验证（第二轮，整圈通）：开窗口 → 用户在手机 Claude App 的 Code 标签里对这个会话发「记住暗号：蓝鲸」→ 关窗口 → 工作台 `--resume` 问「刚才让你记住的暗号是什么？」→ 6 秒后答「蓝鲸」。
+   - 踩到的坑：① 第一次开窗口时网络不稳（调试日志里全是 `Socket is closed`），会话没注册上，App 列表里找不到；重开一次就好。② 同一个本机会话第二次开窗口时，Claude Code 会接回上次的 Remote Control 会话（日志 `Reattaching to session cse_...`），App 里显示的还是**第一次的名字**，不是这次按钮传的标题。③ 用户以为关了窗口，其实那个控制台窗口还开着（进程还在发心跳）；窗口开着时工作台会拒绝往这个会话里发，所以不会两边同时写，但用户可能不知道为什么发不出去。
+   - 排查用：手动开窗口时加 `--debug-file <路径>`，看 `[remote-bridge]` / `[bridge:repl]` 的状态（`state=connected` 才算连上）。
 4. **WhatsApp：从工作台给 Muse 发消息、收回复，已验证（2026-12-04）。**
    - 先用 Node 的 Baileys 7.0.1 做了关联设备（扫码成功），但发现 WhatsApp 里的 Muse 是官方机器人 `1807055946647697@bot`（显示名「Meta AI」，whatsmeow 里叫 MuseJID / hatch），没有手机号。它的回复是边写边改的一串消息（`<bot edit="first|inner|full|last">`，`<meta target_id>` 指向一个根消息），用 `msmsg` 加密；Baileys 直接丢弃 `msmsg`，发给它还要多套一层「WASA」加密，Baileys 也不支持。
    - 所以改成 Go 的 whatsmeow（原生支持这两层加密）：`tools/wa-bridge` 是一个小程序，标准输入收命令（`send` / `logout`），标准输出一行一个 JSON 事件（`qr` / `paired` / `connected` / `message` / `result` / `logged_out`……）。登录信息存 `data/whatsapp/wa.db`（纯 Go 的 SQLite，不用 C 编译器）。`server/whatsapp.js` 负责起这个程序、断了就重启，对外接口没变。
@@ -91,7 +95,8 @@ v0.1 的接法（v0.2 改成下面「历史记录互通」里的方式）：
    - Muse 现在的回复格式：`richResponseMessage.unifiedResponse.data` 是 base64 的 JSON，正文在 `sections[].view_model.primitive.text`（`GenAIMarkdownTextUXPrimitive`，Markdown）。后续每一稿是 `protocolMessage`（`MESSAGE_EDIT`，`key.ID` 指向第一稿），工作台按第一稿的 id 整段替换，收到 `last` / `full` 就算说完。中间夹着的 `AI_METADATA_OPERATION`（「正在输入」之类的状态）没有文字，忽略。
    - 实测：工作台发「你好，这是工作台的测试消息，请回一句话」，Muse 约 4 秒回「收到，工作台连通正常，我在。」，侧栏「各 agent 的历史」里看得到这两条。（第一次解析不出富文本格式，当时那条回答显示失败，修好后从日志补进了记录。）
    - 踩过的坑：① 国内直连不通，要走代理（默认 `HTTPS_PROXY`，`WHATSAPP_PROXY` 单独指定，`off` 不用）；② 客户端版本号太旧时手机扫码提示「检查网络并重试」，所以连接前先取网页版的最新版本号（whatsmeow `GetLatestVersion`）；③ 扫码成功后 WhatsApp 会让客户端断开重连一次，代理一抖这次重连就失败，whatsmeow 不再重试——桥接程序加了看门狗，已关联但没连上时每 15 秒重连。
-   - 未验证：Muse 回图片、长回复分多段（`submessages`）时的样子；用户从手机给 Muse 发的消息会出现在侧栏历史里（桥接程序收得到，`fromMe`），但不会出现在工作台的对话页。
+   - 已验证（第二轮）：长回复。问「分三部分介绍香港天星小轮」，Muse 26 秒回了约 450 字、三段，工作台显示完整；它用 WhatsApp 的 `*粗体*` 写小标题，工作台照原样显示星号。
+   - 未验证：Muse 回图片、旧式多段（`submessages`）回复；用户从手机给 Muse 发的消息会出现在侧栏历史里（桥接程序收得到，`fromMe`），但不会出现在工作台的对话页。
    - 「最近的聊天」：设置 → WhatsApp 里列出最近有消息往来的聊天（名字 + 前 40 个字，存 `data/whatsapp/chats.json`），给其他没有号码的认证账号用；Muse 直接填 `muse`。
    - 排查用：`WHATSAPP_DEBUG=1` 把桥接程序的日志和收到的消息写进 `data/whatsapp/debug.log`（有消息内容和密钥材料，用完删掉）。
 

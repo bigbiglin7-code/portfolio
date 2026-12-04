@@ -408,3 +408,10 @@ test('WhatsApp 桥接：Muse 边写边改的回复合成一条，发完等到最
   assert.equal(wa.publicState().status, 'logged-out');
   await wa.stop();
 });
+
+test('ACP 报错：带上具体原因；dsh 桌面版占着会话时说人话', async () => {
+  const { acpErrorText } = await import('../server/acp-client.js');
+  assert.match(acpErrorText({ code: -32603, message: 'Internal error', data: { details: 'session "s1" is already owned by an active write handle' } }), /桌面版占着/);
+  assert.equal(acpErrorText({ code: -32603, message: 'Internal error', data: { details: 'disk full' } }), 'Internal error：disk full');
+  assert.equal(acpErrorText({ code: -32602, message: 'Invalid params' }), 'Invalid params');
+});
