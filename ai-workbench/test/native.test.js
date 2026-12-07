@@ -482,6 +482,11 @@ test('读 Claude Code 会话文件；日常参数带 --resume，Remote Control �
   const md = buildArgs({ tools: 'default' }, 's', false, ['wind-tools']);
   assert.equal(md[md.indexOf('--allowedTools') + 1], 'mcp__wind-tools', '按自己的设置时也要放行 MCP（-p 不能弹窗问）');
   assert.ok(!buildArgs({ tools: 'default' }, 's').includes('--allowedTools'));
+  // 全部放行：不问、不限制
+  const all = buildArgs({ tools: 'all' }, 's', false, ['wind-tools']);
+  assert.equal(all[all.indexOf('--permission-mode') + 1], 'bypassPermissions');
+  assert.ok(!all.includes('--disallowedTools') && !all.includes('--allowedTools'));
+  assert.ok(!remoteArgs({ tools: 'all' }, 's', 'n').includes('--no-chrome'));
   assert.ok(remoteArgs({ tools: 'readonly' }, 's', 'n', ['wind-tools']).join(' ').includes('mcp__wind-tools'));
   assert.deepEqual(parseMcpList('Checking MCP server health…\n\nclaude.ai Google Docs: https://x/mcp - ✔ Connected\nwind-tools: https://y/ (HTTP) - ✔ Connected\nbad line\n'), ['claude.ai Google Docs', 'wind-tools']);
   assert.deepEqual(await resolveMcp({ mcp: ['*', 'extra'] }, async () => ['a', 'extra']), ['extra', 'a']);

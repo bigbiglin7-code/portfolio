@@ -35,12 +35,16 @@ export function mcpRule(name) {
   return `mcp__${String(name).trim().replace(/[^A-Za-z0-9_-]/g, '_')}`;
 }
 
+// 「全部放行」：跑命令、改文件都不问（-p 不能弹窗，否则只能一律拒绝）
+const isReadonly = (config) => config.tools !== 'default' && config.tools !== 'all';
+
 // 权限参数：只读时只放行读、搜索、上网，再加上允许的 MCP 服务器
 function permissionArgs(config, mcpNames = []) {
-  const allow = config.tools !== 'default' ? [...READONLY_ALLOW] : [];
+  if (config.tools === 'all') return ['--permission-mode', 'bypassPermissions'];
+  const allow = isReadonly(config) ? [...READONLY_ALLOW] : [];
   allow.push(...mcpNames.map(mcpRule));
   const args = allow.length ? ['--allowedTools', allow.join(',')] : [];
-  if (config.tools !== 'default') args.push('--disallowedTools', READONLY_DENY.join(','));
+  if (isReadonly(config)) args.push('--disallowedTools', READONLY_DENY.join(','));
   return args;
 }
 
@@ -91,8 +95,10 @@ export default {
       key: 'tools', label: '权限', type: 'select', default: 'readonly',
       options: [
         { value: 'readonly', label: '只读：能读文件、搜索、上网，不能改文件、跑命令' },
+        { value: 'all', label: '全部放行：能跑命令、改文件、删文件，都不问' },
         { value: 'default', label: '按 Claude Code 自己的设置' },
       ],
+      help: '工作台在后台调用它，不能弹窗问你。只读时打不开 xlsx、docx 这类要跑程序才能读的文件；「全部放行」能读，但它做什么都不会先问你（讨论里会提示它只读不改，但不是硬限制）',
     },
     {
       key: 'remoteControl', label: '「在 Claude App 里接着聊」', type: 'select', default: 'on',
@@ -197,7 +203,7 @@ export function buildArgs(config, sessionId, oneOff = false, mcpNames = []) {
 // 交互窗口：权限和日常调用一致（只读时同样禁止改文件、跑命令，也不用浏览器——浏览器能填表、点按钮）
 export function remoteArgs(config, sessionId, name, mcpNames = []) {
   const args = ['--resume', sessionId, '--remote-control', name, ...permissionArgs(config, mcpNames)];
-  if (config.tools !== 'default') args.push('--no-chrome');
+  if (isReadonly(config)) args.push('--no-chrome');
   if (config.model) args.push('--model', config.model);
   if (config.effort) args.push('--effort', config.effort);
   return args;
