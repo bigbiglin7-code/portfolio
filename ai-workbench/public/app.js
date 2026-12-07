@@ -382,7 +382,8 @@
       g.id = `g-${item.id}`;
       g.innerHTML = `
         <div class="user-msg" id="i-${item.id}">
-          <div class="bubble">${esc(item.text).replace(/\n/g, '<br>')}</div>
+          ${item.files?.length ? `<div class="user-files">${item.files.map(fileLink).join('')}</div>` : ''}
+          ${item.text ? `<div class="bubble">${esc(item.text).replace(/\n/g, '<br>')}</div>` : ''}
           <div class="targets">→ ${item.targets.map((t) => `<span class="dot" style="--c:${agentColor(t)}"></span>${esc(agentName(t))}`).join('　')}</div>
         </div>
         <div class="replies" id="rs-${item.id}"></div>
@@ -545,16 +546,68 @@
     localStorage.setItem('wb.selected', JSON.stringify([...S.selected]));
   }
 
+  // ================= 附件 =================
+  // 选好就上传（存到工作台 data/uploads），发送时只带 id
+  const attachments = []; // { key, name, size, status: 'uploading' | 'done' | 'error', id, error }
+
+  function fmtSize(n) {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  }
+
+  function renderAttachments() {
+    const box = $('#attach-list');
+    box.hidden = !attachments.length;
+    box.innerHTML = attachments.map((a) => `
+      <span class="attach-chip ${a.status}" title="${esc(a.error || a.name)}">
+        📄 ${esc(a.name)} <small>${a.status === 'uploading' ? '上传中…' : a.status === 'error' ? '上传失败' : fmtSize(a.size)}</small>
+        <button type="button" data-remove="${a.key}" aria-label="去掉">✕</button>
+      </span>`).join('');
+  }
+
+  async function addFiles(fileList) {
+    for (const file of fileList) {
+      const a = { key: Math.random().toString(36).slice(2), name: file.name || '粘贴的图片.png', size: file.size, status: 'uploading' };
+      attachments.push(a);
+      renderAttachments();
+      fetch(`/api/uploads?name=${encodeURIComponent(a.name)}`, {
+        method: 'POST',
+        headers: { 'x-requested-with': 'workbench', 'content-type': file.type || 'application/octet-stream' },
+        body: file,
+      })
+        .then(async (res) => {
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+          Object.assign(a, { status: 'done', id: data.id, name: data.name, size: data.size });
+        })
+        .catch((e) => { Object.assign(a, { status: 'error', error: e.message }); toast(`${a.name}：${e.message}`, 5000); })
+        .finally(renderAttachments);
+    }
+  }
+
+  function fileLink(f) {
+    const url = `/api/files/${f.id.split('/').map(encodeURIComponent).join('/')}`;
+    const img = /^image\/(png|jpeg|gif|webp)$/.test(f.mime ?? '');
+    return img
+      ? `<a class="file-thumb" href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${esc(f.name)}" loading="lazy"></a>`
+      : `<a class="attach-chip done" href="${url}" target="_blank" rel="noopener">📄 ${esc(f.name)} <small>${fmtSize(f.size)}</small></a>`;
+  }
+
   async function send() {
     const input = $('#input');
     const text = input.value.trim();
-    if (!text) return;
+    if (attachments.some((a) => a.status === 'uploading')) return toast('附件还在上传，等一下');
+    const files = attachments.filter((a) => a.status === 'done').map((a) => a.id);
+    if (!text && !files.length) return;
     const agentIds = chatAgents().filter((a) => S.selected.has(a.id)).map((a) => a.id);
     if (!agentIds.length) return toast('先选一个 agent');
     $('#btn-send').disabled = true;
     try {
-      const r = await api('POST', '/api/send', { convId: S.conv?.id, text, agentIds });
+      const r = await api('POST', '/api/send', { convId: S.conv?.id, text, agentIds, files });
       input.value = '';
+      attachments.length = 0;
+      renderAttachments();
       autoGrow();
       if (S.conv?.id !== r.convId) await openConv(r.convId);
     } catch (e) {
@@ -925,6 +978,27 @@
     $('#btn-menu').onclick = () => document.body.classList.toggle('side-open');
     $('#scrim').onclick = () => document.body.classList.remove('side-open');
     $('#btn-send').onclick = send;
+    $('#btn-attach').onclick = () => $('#file-input').click();
+    $('#file-input').onchange = (e) => { addFiles([...e.target.files]); e.target.value = ''; };
+    $('#attach-list').onclick = (e) => {
+      const key = e.target.closest('[data-remove]')?.dataset.remove;
+      const i = attachments.findIndex((a) => a.key === key);
+      if (i >= 0) { attachments.splice(i, 1); renderAttachments(); }
+    };
+    // 拖文件进来、粘贴截图
+    const composer = $('#composer');
+    composer.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types ?? [])].includes('Files')) { e.preventDefault(); composer.classList.add('dropping'); } });
+    composer.addEventListener('dragleave', () => composer.classList.remove('dropping'));
+    composer.addEventListener('drop', (e) => {
+      composer.classList.remove('dropping');
+      if (!e.dataTransfer?.files?.length) return;
+      e.preventDefault();
+      addFiles([...e.dataTransfer.files]);
+    });
+    $('#input').addEventListener('paste', (e) => {
+      const files = [...(e.clipboardData?.files ?? [])];
+      if (files.length) { e.preventDefault(); addFiles(files); }
+    });
     $('#btn-discuss').onclick = () => openDiscussDialog({ task: $('#input').value.trim() });
     $('#btn-settings').onclick = openSettings;
     $('#input').addEventListener('input', autoGrow);

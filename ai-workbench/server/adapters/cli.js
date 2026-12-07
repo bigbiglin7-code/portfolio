@@ -1,5 +1,6 @@
 // 命令行 agent：直接调用电脑上装好的软件本体（Claude Code、Muse Code……）
 import { TIMEOUT_FIELD } from './common.js';
+import { textOf } from '../attachments.js';
 import { spawnCommand, killTree, notFoundError, looksLikeNotFound } from '../proc.js';
 
 export default {
@@ -56,10 +57,10 @@ export function flatten(system, messages) {
   if (system) parts.push(`[背景说明]\n${system}`);
   const history = messages.slice(0, -1);
   if (history.length) {
-    parts.push('[之前的对话]\n' + history.map((m) => `${m.role === 'user' ? '用户' : '你'}：${m.content}`).join('\n\n'));
+    parts.push('[之前的对话]\n' + history.map((m) => `${m.role === 'user' ? '用户' : '你'}：${textOf(m)}`).join('\n\n'));
   }
   const last = messages.at(-1);
-  parts.push(history.length || system ? `[现在的消息]\n${last?.content ?? ''}` : String(last?.content ?? ''));
+  parts.push(history.length || system ? `[现在的消息]\n${textOf(last)}` : textOf(last));
   return parts.join('\n\n');
 }
 

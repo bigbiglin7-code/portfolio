@@ -5,6 +5,7 @@
 import os from 'node:os';
 import { withAcp } from '../acp-client.js';
 import { flatten } from './cli.js';
+import { textOf } from '../attachments.js';
 import { TIMEOUT_FIELD } from './common.js';
 import { dshHome, listDshSessions, readDshSession } from '../history/dsh-files.js';
 import { withProjects } from '../history/agy-projects.js';
@@ -95,7 +96,7 @@ export default {
       }
       await applyOptions(c, sessionId, config, signal, available);
 
-      const prompt = fresh ? flatten(system, messages) : String(messages.at(-1)?.content ?? '');
+      const prompt = fresh ? flatten(system, messages) : textOf(messages.at(-1));
       collecting = true;
       const onAbort = () => c.notify('session/cancel', { sessionId });
       signal?.addEventListener('abort', onAbort, { once: true });

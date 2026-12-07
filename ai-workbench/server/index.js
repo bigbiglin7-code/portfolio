@@ -11,6 +11,7 @@ import { Orchestrator, httpError } from './orchestrator.js';
 import { getAdapter, listAdapterTypes } from './adapters/index.js';
 import { PRESETS } from './presets.js';
 import { WhatsAppLink, setWhatsApp, toJid } from './whatsapp.js';
+import { Uploads } from './attachments.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -38,7 +39,8 @@ export function createServer({ dataDir = DATA_DIR, whatsapp } = {}) {
   const config = store.loadConfig();
   const agents = new AgentRegistry(store);
   const events = new EventHub();
-  const orch = new Orchestrator({ store, agents, events });
+  const uploads = new Uploads(dataDir);
+  const orch = new Orchestrator({ store, agents, events, uploads });
   const heartbeat = setInterval(() => { for (const r of events.clients) r.write(': ping\n\n'); }, 25000);
   heartbeat.unref();
 
@@ -174,6 +176,31 @@ export function createServer({ dataDir = DATA_DIR, whatsapp } = {}) {
     }
 
     if (url.pathname === '/api/events') return events.add(res);
+
+    // 上传附件：请求体就是文件内容，文件名放在 ?name=
+    if (url.pathname === '/api/uploads' && req.method === 'POST') {
+      if (req.headers['x-requested-with'] !== 'workbench') return sendJson(res, 403, { error: '请求来源不对' });
+      try {
+        return sendJson(res, 200, await uploads.save(req, url.searchParams.get('name'), req.headers['content-type']));
+      } catch (e) {
+        return sendJson(res, e.status ?? 500, { error: e.message });
+      }
+    }
+    // 看附件：/api/files/<日期>/<文件>。图片、PDF、纯文本在浏览器里打开，其余下载（不让网页类文件在工作台的地址下运行）
+    if (url.pathname.startsWith('/api/files/') && req.method === 'GET') {
+      let f;
+      try { f = uploads.get(decodeURIComponent(url.pathname.slice('/api/files/'.length))); } catch (e) { return sendJson(res, 404, { error: e.message }); }
+      const inline = /^image\/(png|jpeg|gif|webp)$/.test(f.mime) || f.mime === 'application/pdf' || f.mime === 'text/plain';
+      res.writeHead(200, {
+        'content-type': inline ? f.mime : 'application/octet-stream',
+        'content-length': f.size,
+        'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': 'sandbox',
+        'cache-control': 'private, max-age=86400',
+      });
+      return fs.createReadStream(f.path).pipe(res);
+    }
 
     if (url.pathname.startsWith('/api/')) {
       // 防跨站：写操作要求同源

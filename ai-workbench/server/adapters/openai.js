@@ -1,5 +1,20 @@
 // OpenAI 兼容接口：DeepSeek、Gemini、Meta Muse、Kimi、OpenAI……大多数模型服务都支持这种格式
 import { readJsonOrThrow, trimSlash, PRICE_FIELDS, TIMEOUT_FIELD } from './common.js';
+import { fileParts, textFileBlock, otherFileNote } from '../attachments.js';
+
+// 带附件的消息 → OpenAI 格式：图片用 image_url（data URI），文字文件放进文字里，其余只说有这个文件
+export function toOpenAI(m) {
+  if (!m.files?.length) return { role: m.role, content: m.content };
+  const parts = [];
+  const texts = [];
+  for (const p of fileParts(m.files)) {
+    if (p.kind === 'image') parts.push({ type: 'image_url', image_url: { url: `data:${p.mime};base64,${p.data}` } });
+    else if (p.kind === 'text') texts.push(textFileBlock(p));
+    else texts.push(otherFileNote({ ...p, size: p.size ?? Math.round((p.data?.length ?? 0) * 0.75) }));
+  }
+  const text = [m.content, ...texts].filter(Boolean).join('\n\n');
+  return { role: m.role, content: [...(text ? [{ type: 'text', text }] : []), ...parts] };
+}
 
 export default {
   type: 'openai',
@@ -17,7 +32,7 @@ export default {
   async chat({ config, system, messages, signal }) {
     const body = {
       model: config.model,
-      messages: [...(system ? [{ role: 'system', content: system }] : []), ...messages],
+      messages: [...(system ? [{ role: 'system', content: system }] : []), ...messages.map(toOpenAI)],
     };
     if (config.maxTokens) body.max_tokens = Number(config.maxTokens);
     const res = await fetch(`${trimSlash(config.baseUrl)}/chat/completions`, {

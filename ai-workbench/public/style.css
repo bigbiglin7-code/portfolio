@@ -296,3 +296,14 @@ label.inline { display: flex; align-items: flex-start; gap: 6px; font-size: 14px
 .wa-chats { list-style: none; margin: 0; padding: 0; max-height: 320px; overflow: auto; }
 .wa-chats li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line, #e5e5e5); }
 .wa-chats small { color: var(--muted); word-break: break-all; }
+
+/* 附件 */
+.attach-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 6px; }
+.attach-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 280px; padding: 3px 8px; border: 1px solid var(--line, #ddd); border-radius: 8px; font-size: 12px; background: var(--panel, #fff); color: inherit; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.attach-chip small { color: var(--muted); }
+.attach-chip.uploading { opacity: .6; }
+.attach-chip.error { border-color: #d33; color: #d33; }
+.attach-chip button { border: 0; background: none; cursor: pointer; color: var(--muted); padding: 0 2px; }
+.user-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-bottom: 4px; max-width: 85%; }
+.file-thumb img { display: block; max-width: 220px; max-height: 160px; border-radius: 8px; border: 1px solid var(--line, #ddd); }
+#composer.dropping { outline: 2px dashed var(--accent, #1a73e8); outline-offset: -4px; }

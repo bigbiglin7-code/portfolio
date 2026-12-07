@@ -7,8 +7,9 @@ const HISTORY_LIMIT = 20; // 每个 agent 带上的历史消息条数
 export const SELF_VIA = '_self'; // agent.discussVia 的特殊值：讨论时用软件本体自己（一次性会话）
 
 export class Orchestrator {
-  constructor({ store, agents, events }) {
+  constructor({ store, agents, events, uploads }) {
     this.store = store;
+    this.uploads = uploads; // 附件（server/attachments.js 的 Uploads）
     this.agents = agents;
     this.events = events;
     this.convs = new Map();
@@ -101,16 +102,21 @@ export class Orchestrator {
 
   // ---------- 单发 / 并排对比 ----------
 
-  send({ convId, text, agentIds }) {
+  send({ convId, text, agentIds, files }) {
     text = String(text ?? '').trim();
-    if (!text) throw httpError(400, '消息不能为空');
+    const attached = [...new Set(files ?? [])].map((id) => {
+      if (!this.uploads) throw httpError(400, '不支持附件');
+      try { return this.uploads.get(id); } catch (e) { throw httpError(400, e.message); }
+    });
+    if (!text && !attached.length) throw httpError(400, '消息不能为空');
     const ids = [...new Set(agentIds ?? [])];
     if (!ids.length) throw httpError(400, '至少选一个 agent');
     const agents = ids.map((id) => this.#requireAgent(id));
-    const conv = convId ? this.get(convId) : this.#create(text);
+    const conv = convId ? this.get(convId) : this.#create(text || attached.map((f) => f.name).join('、'));
     for (const a of agents) this.#checkFree(conv, a);
 
     const userItem = { id: newId('u'), type: 'user', text, targets: ids, ts: Date.now() };
+    if (attached.length) userItem.files = attached;
     conv.items.push(userItem);
     this.#persist(conv, userItem);
     for (const agent of agents) this.#startReply(conv, userItem, agent);
@@ -181,12 +187,13 @@ export class Orchestrator {
   }
 
   // 软件本体：已有会话就只发这一条（它自己记得前面的话）；新会话把本对话里它看过的历史一起带上
-  async #nativeTurn(conv, agent, text, signal) {
+  async #nativeTurn(conv, agent, text, signal, files) {
     const key = `${conv.id}|${agent.id}`;
     this.busy.add(key);
     try {
       const session = this.#sessionOf(conv, agent.id);
-      const messages = session ? [{ role: 'user', content: text }] : [...this.#historyFor(conv, agent.id, null), { role: 'user', content: text }];
+      const msg = files?.length ? { role: 'user', content: text, files } : { role: 'user', content: text };
+      const messages = session ? [msg] : [...this.#historyFor(conv, agent.id, null), msg];
       // 软件本体有自己的人设；不塞工作台的系统提示（否则会出现在原软件里当第一条消息和标题）
       const r = await this.call(agent, P.nativeSystem(agent), messages, signal, session);
       this.#setSession(conv, agent.id, r.sessionId);
@@ -206,8 +213,8 @@ export class Orchestrator {
     const ctx = { ctrl: new AbortController(), stopped: false };
     this.running.set(item.id, ctx);
     const job = native
-      ? this.#nativeTurn(conv, agent, userItem.text, ctx.ctrl.signal)
-      : this.call(agent, P.chatSystem(agent), [...history, { role: 'user', content: userItem.text }], ctx.ctrl.signal);
+      ? this.#nativeTurn(conv, agent, userItem.text, ctx.ctrl.signal, userItem.files)
+      : this.call(agent, P.chatSystem(agent), [...history, userMsg(userItem)], ctx.ctrl.signal);
     job
       .then((r) => Object.assign(item, { status: 'done', text: r.text, usage: r.usage, costUsd: r.costUsd, ms: r.ms }))
       .catch((e) => Object.assign(item, { status: 'error', error: errMsg(e) }))
@@ -255,7 +262,7 @@ export class Orchestrator {
       if (it.id === beforeItemId) break;
       if (it.type === 'user' && it.targets.includes(agentId)) {
         const r = conv.items.find((x) => x.type === 'reply' && x.parentId === it.id && x.agentId === agentId && x.status === 'done');
-        if (r) msgs.push({ role: 'user', content: it.text }, { role: 'assistant', content: r.text });
+        if (r) msgs.push(userMsg(it), { role: 'assistant', content: r.text });
       } else if (it.type === 'discussion' && it.final) {
         msgs.push(
           { role: 'user', content: `（之前发起过一场多 AI 讨论）任务：${it.task}` },
@@ -463,12 +470,19 @@ function markInterrupted(conv) {
   return changed;
 }
 
+// 工作台里的一条用户消息 → 发给 agent 的消息（带附件）
+function userMsg(it) {
+  return it.files?.length ? { role: 'user', content: it.text, files: it.files } : { role: 'user', content: it.text };
+}
+
 function mergeSameRole(msgs) {
   const out = [];
   for (const m of msgs) {
     const prev = out.at(-1);
-    if (prev && prev.role === m.role) prev.content += `\n\n${m.content}`;
-    else out.push({ ...m });
+    if (prev && prev.role === m.role) {
+      prev.content += `\n\n${m.content}`;
+      if (m.files?.length) prev.files = [...(prev.files ?? []), ...m.files];
+    } else out.push({ ...m });
   }
   if (out[0]?.role === 'assistant') out.shift();
   return out;

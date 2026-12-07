@@ -8,6 +8,7 @@
 // 所以「在 Claude App 里接着聊」= 在电脑上开一个这样的窗口（openRemote）
 import path from 'node:path';
 import { run, flatten } from './cli.js';
+import { textOf } from '../attachments.js';
 import { TIMEOUT_FIELD } from './common.js';
 import { openWindow, isAlive } from '../proc.js';
 import { listClaudeSessions, readClaudeSession } from '../history/claude-files.js';
@@ -135,7 +136,10 @@ export default {
       throw new Error('这个会话正在电脑上的 Claude Code 窗口里打开着（Remote Control）。在 Claude App 或那个窗口里接着聊，或者关掉那个窗口再在工作台里发');
     }
     const args = buildArgs(config, sid, session?.oneOff, await resolveMcp(config));
-    const prompt = sid ? String(messages.at(-1)?.content ?? '') : flatten(system, messages);
+    const prompt = sid ? textOf(messages.at(-1)) : flatten(system, messages);
+    // 附件不在工作目录里：让它能读附件所在的文件夹
+    const dirs = [...new Set(messages.flatMap((m) => (m.files ?? []).map((f) => path.dirname(f.path))))];
+    if (dirs.length) args.push('--add-dir', ...dirs);
     const { stdout, stderr, code } = await run(config.command || 'claude', args, { cwd: session?.cwd || workDir(config), stdin: prompt, signal, env: CLEAN_ENV });
     const data = parseResult(stdout);
     if (!data) {

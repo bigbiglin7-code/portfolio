@@ -11,6 +11,8 @@ import { createServer } from '../server/index.js';
 import { pickPermission, normalizeCwd, withoutAppDataDir, pickChoices } from '../server/adapters/acp.js';
 import { buildArgs, remoteArgs, mcpRule, parseMcpList, resolveMcp } from '../server/adapters/claude-code.js';
 import { listDshSessions, readDshSession } from '../server/history/dsh-files.js';
+import { toAnthropic } from '../server/adapters/anthropic.js';
+import { toOpenAI } from '../server/adapters/openai.js';
 import { listClaudeSessions, readClaudeSession, projectDir } from '../server/history/claude-files.js';
 import { extractText, toJid, WhatsAppLink, proxyUrl, MUSE_JID } from '../server/whatsapp.js';
 
@@ -323,6 +325,50 @@ test('WhatsApp：只发用户写的那一条，回复进对话；侧栏能看到
   assert.equal(toJid('+86 138-0000-0000'), '8613800000000@s.whatsapp.net');
   assert.equal(extractText({ extendedTextMessage: { text: '你好' } }), '你好');
   assert.equal(extractText({ botInvokeMessage: { message: { conversation: '机器人' } } }), '机器人');
+});
+
+test('附件：上传、下载、发给软件本体（给路径）和 API（转成内容块）', async () => {
+  const up = async (name, body, type = 'text/plain') => {
+    const res = await fetch(`${base}/api/uploads?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'x-requested-with': 'workbench', 'content-type': type }, body });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    return data;
+  };
+  const f = await up('../../说明 note.txt', '附件内容 hello');
+  assert.match(f.id, /^\d{8}\/[0-9a-f]{8}-说明 note\.txt$/, '文件名去掉了路径');
+  assert.equal(f.size, Buffer.byteLength('附件内容 hello'));
+  // 没带自定义头不让传；空文件不收
+  assert.equal((await fetch(`${base}/api/uploads?name=a.txt`, { method: 'POST', body: 'x' })).status, 403);
+  await assert.rejects(up('empty.txt', ''), /空/);
+  // 下载：文字文件原样；路径穿越不行
+  const dl = await fetch(`${base}/api/files/${f.id.split('/').map(encodeURIComponent).join('/')}`);
+  assert.equal(await dl.text(), '附件内容 hello');
+  assert.equal(dl.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal((await fetch(`${base}/api/files/20261207/..%2F..%2Fagents.json`)).status, 404);
+  await assert.rejects(api('POST', '/api/send', { text: 'x', agentIds: [acpAgent.id], files: ['../agents.json'] }), /附件不存在/);
+
+  // 软件本体：消息里带本机路径（只发附件、不写字也行）
+  const s = await api('POST', '/api/send', { text: '', agentIds: [acpAgent.id], files: [f.id] });
+  const c = await waitFor(async () => { const x = await conv(s.convId); return (await repliesDone(1)(x)) && x; });
+  const u = c.items.find((i) => i.type === 'user');
+  assert.equal(u.files[0].name, '说明 note.txt');
+  assert.equal(c.title, '说明 note.txt', '没写字时用文件名当标题');
+  const r = c.items.find((i) => i.type === 'reply');
+  assert.equal(r.status, 'done', r.error);
+  assert.match(r.text, /note\.txt$/, '最后一段是附件路径');
+
+  // API：图片变成 image 块，文字文件放进文字里
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const img = await up('pic.png', png, 'image/png');
+  const files = [img.id, f.id].map((id) => srv.orch.uploads.get(id));
+  const a = toAnthropic({ role: 'user', content: '看图', files });
+  assert.equal(a.content[0].type, 'image');
+  assert.equal(a.content[0].source.media_type, 'image/png');
+  assert.match(a.content.at(-1).text, /看图[\s\S]*说明 note\.txt[\s\S]*附件内容 hello/);
+  const o = toOpenAI({ role: 'user', content: '看图', files });
+  assert.match(o.content.find((p) => p.type === 'image_url').image_url.url, /^data:image\/png;base64,/);
+  assert.match(o.content[0].text, /附件内容 hello/);
+  assert.deepEqual(toOpenAI({ role: 'user', content: 'hi' }), { role: 'user', content: 'hi' }, '没附件时原样');
 });
 
 test('同一个软件本体会话不能同时写两条', async () => {

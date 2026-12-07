@@ -359,7 +359,7 @@ export class WhatsAppLink extends EventEmitter {
     return run;
   }
 
-  async #ask(jid, text, { quietMs = 8000, signal } = {}) {
+  async #ask(jid, text, { quietMs = 8000, signal, files = [] } = {}) {
     this.watch(jid);
     await this.#ready();
     const parts = new Map();
@@ -382,14 +382,21 @@ export class WhatsAppLink extends EventEmitter {
       this.on('message', onMsg);
       signal?.addEventListener('abort', onAbort, { once: true });
     });
-    let sent;
     try {
-      sent = await this.#cmd('send', { to: jid, text });
+      // 附件一个一个发（图片 / 文件），文字跟在最后一个附件上当说明；没附件就只发文字
+      for (const [i, f] of files.entries()) {
+        const caption = i === files.length - 1 ? text : '';
+        const sent = await this.#cmd('send', { to: jid, text: caption, file: f.path, mime: f.mime, name: f.name }, 6 * 60 * 1000);
+        this.#log({ chat: jid, id: sent?.id ?? null, fromMe: true, text: `[附件：${f.name}]${caption ? ` ${caption}` : ''}`, ts: sent?.ts || Date.now() });
+      }
+      if (!files.length) {
+        const sent = await this.#cmd('send', { to: jid, text });
+        this.#log({ chat: jid, id: sent?.id ?? null, fromMe: true, text, ts: sent?.ts || Date.now() });
+      }
     } catch (e) {
       cleanup();
       throw e;
     }
-    this.#log({ chat: jid, id: sent?.id ?? null, fromMe: true, text, ts: sent?.ts || Date.now() });
     return result;
   }
 

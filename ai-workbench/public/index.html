@@ -50,8 +50,11 @@
 
       <footer id="composer">
         <div id="agent-chips" role="group" aria-label="发给谁"></div>
+        <div id="attach-list" class="attach-list" hidden></div>
         <div class="compose-row">
-          <textarea id="input" rows="2" placeholder="写点什么… （Ctrl+Enter 发送）"></textarea>
+          <button id="btn-attach" class="btn ghost icon" title="添加附件（也可以把文件拖进来，或者粘贴截图）" aria-label="添加附件">📎</button>
+          <input id="file-input" type="file" multiple hidden>
+          <textarea id="input" rows="2" placeholder="写点什么… （Ctrl+Enter 发送，文件可以拖进来）"></textarea>
           <div class="compose-btns">
             <button id="btn-send" class="btn primary">发送</button>
             <button id="btn-discuss" class="btn">发起讨论</button>

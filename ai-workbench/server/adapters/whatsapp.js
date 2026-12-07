@@ -22,6 +22,7 @@ export default {
     const reply = await getWhatsApp().ask(config.to, text, {
       quietMs: (Number(config.quietSec) || 8) * 1000,
       signal,
+      files: messages.at(-1)?.files ?? [],
     });
     return { text: reply, sessionId: 'chat' };
   },

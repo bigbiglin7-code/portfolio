@@ -6,6 +6,7 @@
 // 和工作台之间：标准输入每行一条命令（JSON），标准输出每行一个事件（JSON）。日志走标准错误。
 //
 //	命令：{"cmd":"send","req":"1","to":"1807055946647697@bot","text":"你好"}
+//	      {"cmd":"send","req":"3","to":"...","text":"说明文字","file":"D:\\a.png","mime":"image/png","name":"a.png"}
 //	      {"cmd":"logout","req":"2"}
 //	事件：{"type":"qr","code":"..."} / {"type":"connected","me":"...","lid":"..."} / {"type":"disconnected"}
 //	      {"type":"logged_out","reason":"..."} / {"type":"message",...} / {"type":"result","req":"1","ok":true,"id":"..."}
@@ -149,26 +150,74 @@ func main() {
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
 	for sc.Scan() {
-		var c struct {
-			Cmd  string `json:"cmd"`
-			Req  string `json:"req"`
-			To   string `json:"to"`
-			Text string `json:"text"`
-		}
+		var c command
 		if err := json.Unmarshal(sc.Bytes(), &c); err != nil {
 			continue
 		}
-		go runCommand(ctx, client, c.Cmd, c.Req, c.To, c.Text)
+		go runCommand(ctx, client, c)
 	}
 	// 工作台关了标准输入：退出
 	client.Disconnect()
 }
 
-func runCommand(ctx context.Context, client *whatsmeow.Client, cmd, req, to, text string) {
+// 工作台发来的命令。send 带 file 时发图片 / 文件，text 作为说明文字
+type command struct {
+	Cmd  string `json:"cmd"`
+	Req  string `json:"req"`
+	To   string `json:"to"`
+	Text string `json:"text"`
+	File string `json:"file"`
+	Mime string `json:"mime"`
+	Name string `json:"name"`
+}
+
+// 上传文件，做成图片消息或文件消息
+func mediaMessage(ctx context.Context, client *whatsmeow.Client, c command) (*waE2E.Message, error) {
+	data, err := os.ReadFile(c.File)
+	if err != nil {
+		return nil, fmt.Errorf("读不了附件：%w", err)
+	}
+	mime := c.Mime
+	if mime == "" {
+		mime = http.DetectContentType(data)
+	}
+	var caption *string
+	if c.Text != "" {
+		caption = proto.String(c.Text)
+	}
+	isImage := mime == "image/jpeg" || mime == "image/png" || mime == "image/webp"
+	kind := whatsmeow.MediaDocument
+	if isImage {
+		kind = whatsmeow.MediaImage
+	}
+	up, err := client.Upload(ctx, data, kind)
+	if err != nil {
+		return nil, fmt.Errorf("上传附件失败：%w", err)
+	}
+	if isImage {
+		return &waE2E.Message{ImageMessage: &waE2E.ImageMessage{
+			Caption: caption, Mimetype: proto.String(mime),
+			URL: &up.URL, DirectPath: &up.DirectPath, MediaKey: up.MediaKey,
+			FileEncSHA256: up.FileEncSHA256, FileSHA256: up.FileSHA256, FileLength: &up.FileLength,
+		}}, nil
+	}
+	name := c.Name
+	if name == "" {
+		name = "file"
+	}
+	return &waE2E.Message{DocumentMessage: &waE2E.DocumentMessage{
+		Caption: caption, Mimetype: proto.String(mime), Title: proto.String(name), FileName: proto.String(name),
+		URL: &up.URL, DirectPath: &up.DirectPath, MediaKey: up.MediaKey,
+		FileEncSHA256: up.FileEncSHA256, FileSHA256: up.FileSHA256, FileLength: &up.FileLength,
+	}}, nil
+}
+
+func runCommand(ctx context.Context, client *whatsmeow.Client, c command) {
+	req := c.Req
 	fail := func(err error) { emit(map[string]any{"type": "result", "req": req, "ok": false, "error": err.Error()}) }
-	switch cmd {
+	switch c.Cmd {
 	case "send":
-		jid, err := types.ParseJID(to)
+		jid, err := types.ParseJID(c.To)
 		if err != nil {
 			fail(fmt.Errorf("对方地址不对：%w", err))
 			return
@@ -177,9 +226,16 @@ func runCommand(ctx context.Context, client *whatsmeow.Client, cmd, req, to, tex
 			fail(fmt.Errorf("WhatsApp 没连上"))
 			return
 		}
-		sctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		sctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
-		resp, err := client.SendMessage(sctx, jid, &waE2E.Message{Conversation: proto.String(text)})
+		msg := &waE2E.Message{Conversation: proto.String(c.Text)}
+		if c.File != "" {
+			if msg, err = mediaMessage(sctx, client, c); err != nil {
+				fail(err)
+				return
+			}
+		}
+		resp, err := client.SendMessage(sctx, jid, msg)
 		if err != nil {
 			fail(err)
 			return
@@ -196,7 +252,7 @@ func runCommand(ctx context.Context, client *whatsmeow.Client, cmd, req, to, tex
 		emit(map[string]any{"type": "logged_out", "reason": "已退出关联"})
 		go func() { time.Sleep(300 * time.Millisecond); os.Exit(0) }()
 	default:
-		fail(fmt.Errorf("不认识的命令：%s", cmd))
+		fail(fmt.Errorf("不认识的命令：%s", c.Cmd))
 	}
 }
 
