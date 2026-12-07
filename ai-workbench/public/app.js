@@ -515,6 +515,7 @@
             <span class="meta">${esc(fmtCost(d.costUsd) ? `合计 ${fmtCost(d.costUsd)}` : '')}</span></div>
           <div class="disc-sub">主持：<span class="dot" style="--c:${agentColor(d.hostId)}"></span>${esc(host)}　成员：${members}</div>
           <div class="disc-task">${esc(d.task)}</div>
+          ${d.files?.length ? `<div class="user-files">${d.files.map(fileLink).join('')}</div>` : ''}
         </header>
         <div class="steps">${steps}</div>
         ${notes}${err}${final}${memos}${ctrl}
@@ -556,14 +557,17 @@
     return `${(n / 1024 / 1024).toFixed(1)} MB`;
   }
 
+  // 输入框和「发起讨论」对话框共用一份附件
   function renderAttachments() {
-    const box = $('#attach-list');
-    box.hidden = !attachments.length;
-    box.innerHTML = attachments.map((a) => `
+    const html = attachments.map((a) => `
       <span class="attach-chip ${a.status}" title="${esc(a.error || a.name)}">
         📄 ${esc(a.name)} <small>${a.status === 'uploading' ? '上传中…' : a.status === 'error' ? '上传失败' : fmtSize(a.size)}</small>
         <button type="button" data-remove="${a.key}" aria-label="去掉">✕</button>
       </span>`).join('');
+    for (const box of [$('#attach-list'), $('#discuss-attach-list')]) {
+      box.hidden = !attachments.length;
+      box.innerHTML = html;
+    }
   }
 
   async function addFiles(fileList) {
@@ -639,6 +643,12 @@
     renderMembers();
     form.host.onchange = renderMembers;
     dlg.dataset.fromGroup = fromGroupId ?? '';
+    // 从并排对比升级：原消息的附件自动带上
+    const groupFiles = fromGroupId ? S.conv?.items.find((i) => i.id === fromGroupId)?.files ?? [] : [];
+    const gBox = $('#discuss-group-files');
+    gBox.hidden = !groupFiles.length;
+    gBox.innerHTML = groupFiles.map(fileLink).join('');
+    renderAttachments();
     dlg.showModal();
     form.task.focus();
   }
@@ -647,6 +657,8 @@
     const dlg = $('#dlg-discuss');
     const form = $('#form-discuss');
     const participantIds = $$('input:checked', $('#discuss-members')).map((i) => i.value);
+    if (attachments.some((a) => a.status === 'uploading')) return toast('附件还在上传，等一下');
+    const files = attachments.filter((a) => a.status === 'done').map((a) => a.id);
     try {
       const r = await api('POST', '/api/discussions', {
         convId: S.conv?.id,
@@ -656,8 +668,11 @@
         maxRounds: Number(form.rounds.value),
         writeBack: form.writeBack.checked,
         fromGroupId: dlg.dataset.fromGroup || undefined,
+        files,
       });
       dlg.close();
+      attachments.length = 0;
+      renderAttachments();
       if (!dlg.dataset.fromGroup) { $('#input').value = ''; autoGrow(); }
       if (S.conv?.id !== r.convId) await openConv(r.convId);
     } catch (e) {
@@ -980,11 +995,26 @@
     $('#btn-send').onclick = send;
     $('#btn-attach').onclick = () => $('#file-input').click();
     $('#file-input').onchange = (e) => { addFiles([...e.target.files]); e.target.value = ''; };
-    $('#attach-list').onclick = (e) => {
+    const removeAttachment = (e) => {
       const key = e.target.closest('[data-remove]')?.dataset.remove;
       const i = attachments.findIndex((a) => a.key === key);
       if (i >= 0) { attachments.splice(i, 1); renderAttachments(); }
     };
+    $('#attach-list').onclick = removeAttachment;
+    $('#discuss-attach-list').onclick = removeAttachment;
+    $('#btn-discuss-attach').onclick = () => $('#file-input').click();
+    // 讨论对话框里也能拖文件、粘贴截图
+    const dForm = $('#form-discuss');
+    dForm.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types ?? [])].includes('Files')) e.preventDefault(); });
+    dForm.addEventListener('drop', (e) => {
+      if (!e.dataTransfer?.files?.length) return;
+      e.preventDefault();
+      addFiles([...e.dataTransfer.files]);
+    });
+    dForm.task.addEventListener('paste', (e) => {
+      const files = [...(e.clipboardData?.files ?? [])];
+      if (files.length) { e.preventDefault(); addFiles(files); }
+    });
     // 拖文件进来、粘贴截图
     const composer = $('#composer');
     composer.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types ?? [])].includes('Files')) { e.preventDefault(); composer.classList.add('dropping'); } });

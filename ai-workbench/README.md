@@ -47,12 +47,13 @@
 - Claude：`~/.claude/skills` 里的 skill 直接能用。MCP 看设置里的「允许它用的 MCP」，默认 `*` = Claude Code 里装的全部（`claude mcp list` 能看到）。工作台在后台调用它，不能弹窗问你，所以放行的 MCP 的所有工具都直接执行，包括 claude.ai Microsoft 365 这种能发邮件、改文档的；不想放行就把 `*` 换成想要的服务器名。
 - dsh、Antigravity：用它们自己装的 skill 和 MCP。权限默认「只读 + MCP 等其他工具」：改文件、删文件、跑命令仍然拒绝，其余（MCP 一般报成「其他」）同意。
 - Muse：走 WhatsApp，没有。
+- 讨论时：用「它自己」参加讨论的 Claude、dsh、Antigravity 也能用这些工具，工作台会在提示里告诉它们「需要时自己去读文件、查资料」，权限和平时一样；走 API 代答的没有工具。
 
 **附件**：输入框左边的 📎 选文件，也可以把文件拖进输入框，或者直接粘贴截图（单个文件最大 200 MB）。文件存在 `data/uploads`。各 agent 的拿法：
 - Claude、dsh、Antigravity：消息后面附上文件在本机的路径，它们自己用读文件工具读（Claude 会自动加上附件所在的文件夹）
 - 各家 API：图片直接发；文字类文件（txt、md、csv、json、代码……）把内容放进消息；PDF 只有 Claude API 能直接收；其余只告诉它有这个文件
 - Muse：通过 WhatsApp 发图片或文件，文字当说明跟在最后一个附件上
-- 讨论暂时不带附件
+- 讨论也能带附件：「发起讨论」对话框里点 📎 添加（输入框里已经加好的会一起带上）；从并排对比「让他们讨论一下」时，原消息的附件自动带上。每一步都带给它（Muse 只在第一次发，后面它自己记得）
 
 **代理**：各家 API 的请求按环境变量 `HTTPS_PROXY` / `NO_PROXY` 走代理（需要 Node 24 以上）。在国内用 Claude API、Gemini API、Muse API 都要设代理；设好后重启工作台。
 

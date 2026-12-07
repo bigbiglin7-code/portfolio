@@ -77,11 +77,17 @@
         </select>
       </label>
       <label>任务<textarea name="task" rows="4" required></textarea></label>
+      <div class="disc-files">
+        <span>附件</span>
+        <div id="discuss-group-files" class="attach-list"></div>
+        <div id="discuss-attach-list" class="attach-list"></div>
+        <button type="button" id="btn-discuss-attach" class="btn small">📎 添加</button>
+      </div>
       <label>主持人<select name="host"></select></label>
       <fieldset><legend>参与成员</legend><div id="discuss-members" class="checks"></div></fieldset>
       <label>最多几轮<input type="number" name="rounds" min="1" max="5" value="3"></label>
       <label class="inline"><input type="checkbox" name="writeBack" checked> 结束后把「任务 + 最终方案」发给每个软件本体参与者一条，让它记住</label>
-      <p class="hint">软件本体按它的「讨论时改用」参加：选「用它自己」就用你自己的登录 / 订阅，每一步开一次性会话（不进你和它的对话）；选了 API 就由 API 代答。每轮：成员评审 → 全员同意就结束，否则主持人修改。到最大轮数后主持人出最终版，并列出仍有分歧的点。</p>
+      <p class="hint">软件本体按它的「讨论时改用」参加：选「用它自己」就用你自己的登录 / 订阅，每一步开一次性会话（不进你和它的对话）；选了 API 就由 API 代答。用它自己时，它能用自己的工具（读文件、skill、MCP）查资料，附件每一步都带上。每轮：成员评审 → 全员同意就结束，否则主持人修改。到最大轮数后主持人出最终版，并列出仍有分歧的点。</p>
       <div class="dlg-btns">
         <button value="cancel" class="btn ghost" formnovalidate>取消</button>
         <button value="ok" class="btn primary">开始</button>

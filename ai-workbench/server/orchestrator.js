@@ -102,12 +102,16 @@ export class Orchestrator {
 
   // ---------- 单发 / 并排对比 ----------
 
-  send({ convId, text, agentIds, files }) {
-    text = String(text ?? '').trim();
-    const attached = [...new Set(files ?? [])].map((id) => {
+  #resolveFiles(files) {
+    return [...new Set(files ?? [])].map((id) => {
       if (!this.uploads) throw httpError(400, '不支持附件');
       try { return this.uploads.get(id); } catch (e) { throw httpError(400, e.message); }
     });
+  }
+
+  send({ convId, text, agentIds, files }) {
+    text = String(text ?? '').trim();
+    const attached = this.#resolveFiles(files);
     if (!text && !attached.length) throw httpError(400, '消息不能为空');
     const ids = [...new Set(agentIds ?? [])];
     if (!ids.length) throw httpError(400, '至少选一个 agent');
@@ -297,9 +301,10 @@ export class Orchestrator {
     return agent;
   }
 
-  startDiscussion({ convId, task, hostId, participantIds, maxRounds, fromGroupId, writeBack }) {
+  startDiscussion({ convId, task, hostId, participantIds, maxRounds, fromGroupId, writeBack, files }) {
     task = String(task ?? '').trim();
     if (!task) throw httpError(400, '讨论任务不能为空');
+    const attached = this.#resolveFiles(files);
     const host = this.#requireAgent(hostId);
     const participants = [...new Set(participantIds ?? [])].filter((id) => id !== host.id);
     participants.forEach((id) => this.#requireAgent(id));
@@ -310,7 +315,12 @@ export class Orchestrator {
       if (v.id !== a.id) via[a.id] = v.id;
     }
     const conv = convId ? this.get(convId) : this.#create(task);
-    if (fromGroupId) this.#findItem(conv, fromGroupId, 'user');
+    // 从并排对比升级：原消息的附件也带进讨论
+    if (fromGroupId) {
+      for (const f of this.#findItem(conv, fromGroupId, 'user').files ?? []) {
+        if (!attached.some((x) => x.id === f.id)) attached.unshift(f);
+      }
+    }
 
     const d = {
       id: newId('d'), type: 'discussion', mode: 'host', ts: Date.now(),
@@ -319,6 +329,7 @@ export class Orchestrator {
       round: 0, status: 'running', steps: [], notes: [], final: null, consensus: null, costUsd: null,
       via, writeBack: writeBack !== false, memos: [],
     };
+    if (attached.length) d.files = attached;
     conv.items.push(d);
     this.#persist(conv, d);
     const ctx = { ctrl: new AbortController(), stopped: false };
@@ -340,6 +351,7 @@ export class Orchestrator {
   async #runDiscussion(conv, d, host, ctx) {
     const signal = ctx.ctrl.signal;
     const touch = () => { if (this.convs.has(conv.id)) this.#persist(conv, d); };
+    const filesSent = new Set(); // WhatsApp 记得聊天里发过的文件，每个只发一次
     const runStep = async (fields, agent, system, prompt) => {
       // 名字和角色设定用原 agent 的，实际调用它的 API 代答
       const runner = (d.via?.[agent.id] && this.agents.get(d.via[agent.id])) || agent;
@@ -349,8 +361,17 @@ export class Orchestrator {
       touch();
       try {
         // 本体自己参加讨论：每一步一次性会话（Claude Code 还不存盘）
-        const oneOff = runner === agent && this.#isNative(agent) ? { oneOff: true } : undefined;
-        const r = await this.call(runner, system, [{ role: 'user', content: prompt }], signal, oneOff);
+        const self = runner === agent && this.#isNative(agent);
+        const oneOff = self ? { oneOff: true } : undefined;
+        // 本体能用自己的工具（读文件、skill、MCP）：提示里说一声，免得它只凭印象答
+        if (self && runner.type !== 'whatsapp') system = [system, P.TOOLS_HINT].filter(Boolean).join('\n\n');
+        const msg = { role: 'user', content: prompt };
+        if (d.files?.length) {
+          if (runner.type === 'whatsapp' && filesSent.has(runner.id)) msg.content += '\n\n（附件前面已经发过了）';
+          else msg.files = d.files;
+          if (runner.type === 'whatsapp') filesSent.add(runner.id);
+        }
+        const r = await this.call(runner, system, [msg], signal, oneOff);
         Object.assign(s, { status: 'done', text: r.text, usage: r.usage, costUsd: r.costUsd, ms: r.ms });
         if (Number.isFinite(r.costUsd)) d.costUsd = (d.costUsd ?? 0) + r.costUsd;
         if (s.kind === 'critique') s.verdict = P.parseVerdict(r.text);

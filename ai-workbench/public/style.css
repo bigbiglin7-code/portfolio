@@ -307,3 +307,7 @@ label.inline { display: flex; align-items: flex-start; gap: 6px; font-size: 14px
 .user-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-bottom: 4px; max-width: 85%; }
 .file-thumb img { display: block; max-width: 220px; max-height: 160px; border-radius: 8px; border: 1px solid var(--line, #ddd); }
 #composer.dropping { outline: 2px dashed var(--accent, #1a73e8); outline-offset: -4px; }
+.disc-files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+.disc-files > span { font-size: 13px; color: var(--muted); margin-right: 4px; }
+.disc-files .attach-list { margin: 0; }
+.discussion .user-files { justify-content: flex-start; max-width: none; margin: 0 0 8px; }

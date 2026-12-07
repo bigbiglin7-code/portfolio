@@ -96,8 +96,8 @@ class FakeWhatsApp extends EventEmitter {
   publicState() { return { status: 'open', linked: true }; }
   watch() {}
   stop() {}
-  async ask(to, text) {
-    this.sent.push({ to, text });
+  async ask(to, text, opts) {
+    this.sent.push(opts?.files?.length ? { to, text, files: opts.files.map((f) => f.name) } : { to, text });
     const reply = `Muse 收到：${text.slice(0, 10)}`;
     this.log.push({ role: 'user', text }, { role: 'assistant', text: reply });
     return reply;
@@ -369,6 +369,35 @@ test('附件：上传、下载、发给软件本体（给路径）和 API（转�
   assert.match(o.content.find((p) => p.type === 'image_url').image_url.url, /^data:image\/png;base64,/);
   assert.match(o.content[0].text, /附件内容 hello/);
   assert.deepEqual(toOpenAI({ role: 'user', content: 'hi' }), { role: 'user', content: 'hi' }, '没附件时原样');
+
+  // 讨论也带附件：从并排对比升级时自动带上原消息的附件，再加讨论时新传的
+  const host = await api('POST', '/api/agents', { name: '主持API', type: 'mock', config: { delayMs: 10 } });
+  const self = await api('POST', '/api/agents', {
+    name: '附件本体', type: 'acp', discussVia: '_self',
+    config: { command: process.execPath, args: [FAKE_ACP], cwd: tmp, permissions: 'readonly', historyFiles: 'acp', timeoutSec: 60 },
+  });
+  const wa = await api('POST', '/api/agents', { name: '附件WA', type: 'whatsapp', discussVia: '_self', config: { to: 'wa-files' } });
+  const systems = new Map();
+  const origCall = srv.orch.call;
+  srv.orch.call = function (agent, system, ...rest) { systems.set(agent.id, system); return origCall.call(this, agent, system, ...rest); };
+  const g = await api('POST', '/api/send', { text: '看看这个', agentIds: [host.id], files: [f.id] });
+  await waitFor(async () => repliesDone(1)(await conv(g.convId)));
+  const rd = await api('POST', '/api/discussions', {
+    convId: g.convId, task: '一起看附件', hostId: host.id, participantIds: [self.id, wa.id], maxRounds: 2, writeBack: false, fromGroupId: g.itemId, files: [img.id],
+  });
+  const d = await waitFor(async () => { const it = (await conv(rd.convId)).items.find((i) => i.id === rd.itemId); return it.status !== 'running' && it; });
+  srv.orch.call = origCall;
+  assert.equal(d.status, 'done', d.error);
+  assert.deepEqual(d.files.map((x) => x.name), ['说明 note.txt', 'pic.png']);
+  const crit = d.steps.find((s) => s.kind === 'critique' && s.agentId === self.id);
+  assert.match(crit.text, /pic\.png/, '本体拿到附件路径');
+  assert.match(systems.get(self.id), /skill、MCP/, '提示本体可以用自己的工具');
+  assert.doesNotMatch(systems.get(host.id), /skill、MCP/, 'API 没有工具，不提示');
+  const waSent = fakeWa.sent.filter((x) => x.to === 'wa-files');
+  assert.ok(waSent.length >= 2, '两轮都问了 WhatsApp');
+  assert.deepEqual(waSent[0].files, ['说明 note.txt', 'pic.png']);
+  assert.ok(waSent.slice(1).every((x) => !x.files && /附件前面已经发过了/.test(x.text)), 'WhatsApp 的附件只发一次');
+  fakeWa.sent.length = 0;
 });
 
 test('同一个软件本体会话不能同时写两条', async () => {

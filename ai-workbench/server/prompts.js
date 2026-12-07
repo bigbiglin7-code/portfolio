@@ -13,6 +13,9 @@ export function nativeSystem(agent) {
   return agent.persona ? `你的角色设定：\n${agent.persona}` : '';
 }
 
+// 软件本体自己参加讨论时附加：它有自己的工具
+export const TOOLS_HINT = '需要时可以用你自己的工具（读本机文件、浏览文件夹、搜索、skill、MCP）去查证或取数据，再给出结论；用户提到的文件和文件夹请实际打开看，不要凭印象回答。讨论中只读不改，不要修改或删除文件。';
+
 export function hostSystem(host) {
   return [
     `你是「${host.name}」，正在 AI 工作台里主持一场多位 AI 参与的讨论。`,
