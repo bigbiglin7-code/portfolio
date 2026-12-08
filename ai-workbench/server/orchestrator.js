@@ -301,9 +301,11 @@ export class Orchestrator {
     return agent;
   }
 
-  startDiscussion({ convId, task, hostId, participantIds, maxRounds, fromGroupId, writeBack, files }) {
+  startDiscussion({ convId, task, mode, hostId, participantIds, maxRounds, fromGroupId, writeBack, files }) {
     task = String(task ?? '').trim();
     if (!task) throw httpError(400, '讨论任务不能为空');
+    mode = mode ?? 'host';
+    if (!MODES.includes(mode)) throw httpError(400, `不认识的讨论方式：${mode}`);
     const attached = this.#resolveFiles(files);
     const host = this.#requireAgent(hostId);
     const participants = [...new Set(participantIds ?? [])].filter((id) => id !== host.id);
@@ -323,7 +325,7 @@ export class Orchestrator {
     }
 
     const d = {
-      id: newId('d'), type: 'discussion', mode: 'host', ts: Date.now(),
+      id: newId('d'), type: 'discussion', mode, ts: Date.now(),
       task, hostId: host.id, participants, fromGroupId: fromGroupId ?? null,
       maxRounds: Math.min(5, Math.max(1, Number(maxRounds) || 3)),
       round: 0, status: 'running', steps: [], notes: [], final: null, consensus: null, costUsd: null,
@@ -349,10 +351,41 @@ export class Orchestrator {
   }
 
   async #runDiscussion(conv, d, host, ctx) {
-    const signal = ctx.ctrl.signal;
     const touch = () => { if (this.convs.has(conv.id)) this.#persist(conv, d); };
+    const runStep = this.#stepRunner(d, ctx, touch);
+    // 从并排对比升级：大家已有的回答
+    const answers = d.fromGroupId
+      ? conv.items
+        .filter((i) => i.type === 'reply' && i.parentId === d.fromGroupId && i.status === 'done')
+        .map((i) => ({ name: this.agents.get(i.agentId)?.name ?? i.agentId, text: i.text }))
+      : [];
+    const st = { draft: null }; // 当前最新的方案，停止或出错时拿它当结果
+    try {
+      if (d.mode === 'roundtable') {
+        await this.#roundtable(d, host, ctx, runStep, answers);
+      } else {
+        st.draft = d.mode === 'split'
+          ? await this.#splitDraft(d, host, ctx, runStep, answers)
+          : (await runStep({ kind: 'draft', round: 0 }, host, P.hostSystem(host),
+            answers.length ? P.draftFromAnswersPrompt(d.task, answers, d.notes) : P.draftPrompt(d.task, d.notes))).text;
+        await this.#review(d, host, ctx, runStep, st);
+      }
+    } catch (e) {
+      const final = st.draft ? stripChangeNotes(st.draft) : null;
+      if (ctx.stopped) Object.assign(d, { status: 'stopped', final });
+      else Object.assign(d, { status: 'error', error: errMsg(e), final });
+    } finally {
+      for (const s of d.steps) if (s.status === 'running') s.status = 'cancelled';
+      this.running.delete(d.id);
+      touch();
+    }
+    if (d.status === 'done' && d.final && d.writeBack) await this.#writeBack(conv, d, touch);
+  }
+
+  // 讨论里的一步：记一条 step，调用 agent（或代答的 API），结果写回 step
+  #stepRunner(d, ctx, touch) {
     const filesSent = new Set(); // WhatsApp 记得聊天里发过的文件，每个只发一次
-    const runStep = async (fields, agent, system, prompt) => {
+    return async (fields, agent, system, prompt) => {
       // 名字和角色设定用原 agent 的，实际调用它的 API 代答
       const runner = (d.via?.[agent.id] && this.agents.get(d.via[agent.id])) || agent;
       const s = { id: newId('s'), status: 'running', ts: Date.now(), agentId: agent.id, ...fields };
@@ -371,10 +404,10 @@ export class Orchestrator {
           else msg.files = d.files;
           if (runner.type === 'whatsapp') filesSent.add(runner.id);
         }
-        const r = await this.call(runner, system, [msg], signal, oneOff);
+        const r = await this.call(runner, system, [msg], ctx.ctrl.signal, oneOff);
         Object.assign(s, { status: 'done', text: r.text, usage: r.usage, costUsd: r.costUsd, ms: r.ms });
         if (Number.isFinite(r.costUsd)) d.costUsd = (d.costUsd ?? 0) + r.costUsd;
-        if (s.kind === 'critique') s.verdict = P.parseVerdict(r.text);
+        if (s.kind === 'critique' || (s.kind === 'speak' && s.round > 1)) s.verdict = P.parseVerdict(r.text);
         return s;
       } catch (e) {
         Object.assign(s, ctx.stopped ? { status: 'cancelled' } : { status: 'error', error: errMsg(e) });
@@ -383,57 +416,105 @@ export class Orchestrator {
         touch();
       }
     };
+  }
 
-    let draft = null;
-    try {
-      // 第 0 轮：主持人出初稿（从并排对比升级时，综合大家已有的回答）
-      const answers = d.fromGroupId
-        ? conv.items
-          .filter((i) => i.type === 'reply' && i.parentId === d.fromGroupId && i.status === 'done')
-          .map((i) => ({ name: this.agents.get(i.agentId)?.name ?? i.agentId, text: i.text }))
-        : [];
-      const draftPrompt = answers.length
-        ? P.draftFromAnswersPrompt(d.task, answers, d.notes)
-        : P.draftPrompt(d.task, d.notes);
-      draft = (await runStep({ kind: 'draft', round: 0 }, host, P.hostSystem(host), draftPrompt)).text;
+  #members(d) {
+    return d.participants.map((id) => this.agents.get(id)).filter((a) => a?.enabled);
+  }
 
-      let critiques = [];
-      let consensus = false;
-      for (let round = 1; round <= d.maxRounds && !ctx.stopped; round++) {
-        d.round = round;
-        const critics = d.participants.map((id) => this.agents.get(id)).filter((a) => a?.enabled);
-        const currentDraft = draft;
-        const results = await Promise.all(critics.map((c) =>
-          runStep({ kind: 'critique', round }, c, P.criticSystem(c, host), P.critiquePrompt(d.task, currentDraft, round, d.notes))
-            .then((s) => ({ name: c.name, verdict: s.verdict, text: s.text }))
-            .catch(() => null)));
-        if (ctx.stopped) break;
-        critiques = results.filter(Boolean);
-        if (!critiques.length) throw new Error('这一轮所有成员的评审都失败了');
-        if (critiques.every((c) => c.verdict === 'agree')) { consensus = true; break; }
-        if (round === d.maxRounds) break;
-        draft = (await runStep({ kind: 'revise', round }, host, P.hostSystem(host),
-          P.revisePrompt(d.task, draft, critiques, round, d.notes))).text;
-      }
-
-      if (ctx.stopped) {
-        Object.assign(d, { status: 'stopped', final: stripChangeNotes(draft) });
-      } else if (consensus) {
-        Object.assign(d, { status: 'done', consensus: true, final: stripChangeNotes(draft) });
-      } else {
-        const s = await runStep({ kind: 'final', round: d.round }, host, P.hostSystem(host),
-          P.finalPrompt(d.task, draft, critiques, d.notes));
-        Object.assign(d, { status: 'done', consensus: false, final: s.text });
-      }
-    } catch (e) {
-      if (ctx.stopped) Object.assign(d, { status: 'stopped', final: draft ? stripChangeNotes(draft) : null });
-      else Object.assign(d, { status: 'error', error: errMsg(e), final: draft ? stripChangeNotes(draft) : null });
-    } finally {
-      for (const s of d.steps) if (s.status === 'running') s.status = 'cancelled';
-      this.running.delete(d.id);
-      touch();
+  // 主持 / 分工共用：成员评审 → 全员同意就结束，否则主持人修改；到轮数上限出最终版
+  async #review(d, host, ctx, runStep, st) {
+    let critiques = [];
+    let consensus = false;
+    for (let round = 1; round <= d.maxRounds && !ctx.stopped; round++) {
+      d.round = round;
+      const currentDraft = st.draft;
+      const results = await Promise.all(this.#members(d).map((c) =>
+        runStep({ kind: 'critique', round }, c, P.criticSystem(c, host), P.critiquePrompt(d.task, currentDraft, round, d.notes))
+          .then((s) => ({ name: c.name, verdict: s.verdict, text: s.text }))
+          .catch(() => null)));
+      if (ctx.stopped) break;
+      critiques = results.filter(Boolean);
+      if (!critiques.length) throw new Error('这一轮所有成员的评审都失败了');
+      if (critiques.every((c) => c.verdict === 'agree')) { consensus = true; break; }
+      if (round === d.maxRounds) break;
+      st.draft = (await runStep({ kind: 'revise', round }, host, P.hostSystem(host),
+        P.revisePrompt(d.task, st.draft, critiques, round, d.notes))).text;
     }
-    if (d.status === 'done' && d.final && d.writeBack) await this.#writeBack(conv, d, touch);
+
+    if (ctx.stopped) {
+      Object.assign(d, { status: 'stopped', final: stripChangeNotes(st.draft) });
+    } else if (consensus) {
+      Object.assign(d, { status: 'done', consensus: true, final: stripChangeNotes(st.draft) });
+    } else {
+      const s = await runStep({ kind: 'final', round: d.round }, host, P.hostSystem(host),
+        P.finalPrompt(d.task, st.draft, critiques, d.notes));
+      Object.assign(d, { status: 'done', consensus: false, final: s.text });
+    }
+  }
+
+  // 圆桌：主持人先说，成员按顺序轮流发言，每人都看得到前面所有发言；
+  // 第 2 轮起每人先表态，一轮里全员同意就停；最后主持人总结出最终方案
+  async #roundtable(d, host, ctx, runStep, answers) {
+    const speeches = [];
+    let consensus = false;
+    for (let round = 1; round <= d.maxRounds && !ctx.stopped; round++) {
+      d.round = round;
+      const verdicts = [];
+      for (const a of [host, ...this.#members(d)]) {
+        if (ctx.stopped) break;
+        const s = await runStep({ kind: 'speak', round }, a, P.roundtableSystem(a, host),
+          P.speakPrompt(d.task, speeches, round, d.notes, round === 1 ? answers : []))
+          .catch(() => null);
+        if (!s) continue;
+        speeches.push({ round, name: a.name, text: s.text });
+        verdicts.push(s.verdict);
+      }
+      if (ctx.stopped) break;
+      if (!verdicts.length) throw new Error('这一轮所有人的发言都失败了');
+      if (round > 1 && verdicts.every((v) => v === 'agree')) { consensus = true; break; }
+    }
+    if (ctx.stopped) {
+      d.status = 'stopped';
+      return;
+    }
+    const s = await runStep({ kind: 'summary', round: d.round }, host, P.roundtableSystem(host, host),
+      P.roundtableSummaryPrompt(d.task, speeches, d.notes, consensus));
+    Object.assign(d, { status: 'done', consensus, final: s.text });
+  }
+
+  // 分工：主持人拆任务、按名字分给成员 → 各自同时写自己那部分 → 主持人合并成初稿
+  async #splitDraft(d, host, ctx, runStep, answers) {
+    const pool = [host, ...this.#members(d)];
+    const members = pool.map((a) => ({ name: a.name, description: a.description, isHost: a.id === host.id }));
+    const plan = (await runStep({ kind: 'plan', round: 0 }, host, P.hostSystem(host),
+      P.planPrompt(d.task, members, d.notes, answers))).text;
+
+    const byName = (name) => {
+      const n = name.toLowerCase();
+      return pool.find((a) => a.name.toLowerCase() === n) ?? pool.find((a) => n.includes(a.name.toLowerCase()) || a.name.toLowerCase().includes(n));
+    };
+    const assigned = new Map();
+    for (const { name, part } of P.parsePlan(plan)) {
+      const a = byName(name);
+      if (a && !assigned.has(a.id)) assigned.set(a.id, { agent: a, part });
+    }
+    // 主持人没按格式写：每个成员各自按分工方案找自己那部分
+    if (!assigned.size) {
+      for (const a of pool.slice(1)) assigned.set(a.id, { agent: a, part: `分工方案里分给「${a.name}」的那部分` });
+    }
+
+    const parts = await Promise.all([...assigned.values()].map(({ agent, part }) =>
+      runStep({ kind: 'part', round: 0, part }, agent,
+        agent.id === host.id ? P.hostSystem(host) : P.memberSystem(agent, host),
+        P.partPrompt(d.task, plan, part, d.notes))
+        .then((s) => ({ name: agent.name, part, text: s.text }))
+        .catch((e) => ({ name: agent.name, part, error: errMsg(e) }))));
+    if (ctx.stopped) throw new Error('已停止');
+    if (parts.every((p) => p.error)) throw new Error('所有部分都没写出来');
+
+    return (await runStep({ kind: 'merge', round: 0 }, host, P.hostSystem(host),
+      P.mergePrompt(d.task, plan, parts, d.notes))).text;
   }
 
   // 讨论结束：经日常通道给每个软件本体参与者发一条「任务 + 最终方案」，让它记住结论
@@ -464,6 +545,8 @@ export class Orchestrator {
 }
 
 // ---------- 工具函数 ----------
+
+const MODES = ['host', 'roundtable', 'split'];
 
 function summary(conv) {
   return {

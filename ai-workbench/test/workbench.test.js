@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer } from '../server/index.js';
-import { parseVerdict } from '../server/prompts.js';
+import { parseVerdict, parsePlan } from '../server/prompts.js';
 import { flatten } from '../server/adapters/cli.js';
 
 let srv;
@@ -132,6 +132,56 @@ test('到轮数上限时主持人出最终版', async () => {
   });
   assert.equal(d.consensus, false);
   assert.equal(d.steps.at(-1).kind, 'final');
+});
+
+async function finished(r) {
+  return waitFor(async () => {
+    const it = (await api('GET', `/api/conversations/${r.convId}`)).items.find((i) => i.id === r.itemId);
+    return it.status !== 'running' && it;
+  });
+}
+
+test('圆桌：主持人先说、轮流发言，第 2 轮全员同意 → 主持人总结', async () => {
+  const [host, ...others] = srv.agents.all().filter((a) => a.type === 'mock' && a.config.delayMs < 100).map((a) => a.id);
+  const r = await api('POST', '/api/discussions', { task: '周末去哪玩', mode: 'roundtable', hostId: host, participantIds: others, maxRounds: 3 });
+  const d = await finished(r);
+  assert.equal(d.mode, 'roundtable');
+  assert.equal(d.status, 'done');
+  assert.equal(d.consensus, true);
+  assert.deepEqual(d.steps.map((s) => `${s.kind}${s.round}`), ['speak1', 'speak1', 'speak1', 'speak2', 'speak2', 'speak2', 'summary2']);
+  assert.deepEqual(d.steps.slice(0, 3).map((s) => s.agentId), [host, ...others], '按顺序发言，主持人第一个');
+  assert.equal(d.steps[0].verdict, undefined, '第 1 轮不表态');
+  assert.ok(d.steps.slice(3, 6).every((s) => s.verdict === 'agree'));
+  assert.equal(d.steps.at(-1).agentId, host);
+  assert.ok(d.final);
+
+  // 只跑 1 轮：不判断共识，直接总结
+  const r2 = await api('POST', '/api/discussions', { task: 'x', mode: 'roundtable', hostId: host, participantIds: others, maxRounds: 1 });
+  const d2 = await finished(r2);
+  assert.equal(d2.consensus, false);
+  assert.deepEqual(d2.steps.map((s) => s.kind), ['speak', 'speak', 'speak', 'summary']);
+});
+
+test('分工：主持人拆分 → 各写一部分 → 合并 → 评审', async () => {
+  const [host, ...others] = srv.agents.all().filter((a) => a.type === 'mock' && a.config.delayMs < 100).map((a) => a.id);
+  const r = await api('POST', '/api/discussions', { task: '写一份搬家清单', mode: 'split', hostId: host, participantIds: others, maxRounds: 3 });
+  const d = await finished(r);
+  assert.equal(d.mode, 'split');
+  assert.equal(d.status, 'done');
+  assert.deepEqual(d.steps.map((s) => s.kind), ['plan', 'part', 'part', 'part', 'merge', 'critique', 'critique', 'revise', 'critique', 'critique']);
+  const parts = d.steps.filter((s) => s.kind === 'part');
+  assert.deepEqual(parts.map((s) => s.agentId).sort(), [host, ...others].sort(), '每人分到一部分（主持人也可以）');
+  assert.ok(parts.every((s) => /^第 \d 部分$/.test(s.part)));
+  assert.ok(d.final);
+
+  await assert.rejects(api('POST', '/api/discussions', { task: 'x', mode: 'nope', hostId: host, participantIds: others }), /不认识的讨论方式/);
+});
+
+test('分工方案解析：只认「## 分工」小节，兼容几种写法', () => {
+  const plan = '思路：- 【甲】：别算这行\n\n## 分工\n- 【甲】：写开头\n2. **【乙】**: 写中间\n- [丙] 结尾\n\n## 衔接\n- 【丁】：不算';
+  assert.deepEqual(parsePlan(plan), [{ name: '甲', part: '写开头' }, { name: '乙', part: '写中间' }, { name: '丙', part: '结尾' }]);
+  assert.deepEqual(parsePlan('- 【甲】：a'), [{ name: '甲', part: 'a' }]);
+  assert.deepEqual(parsePlan('没按格式写'), []);
 });
 
 test('讨论可以插话和停止', async () => {

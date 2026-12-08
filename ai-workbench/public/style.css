@@ -126,6 +126,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .step[open] summary::before { content: '▾'; }
 .step summary .meta { margin-left: auto; }
 .step .md, .step .error { padding-bottom: 10px; max-height: 50vh; overflow-y: auto; }
+.step .step-part { font-size: 13px; color: var(--muted); padding: 2px 0 6px; }
 .round { font-size: 12px; color: var(--muted); min-width: 52px; }
 .notes { margin-top: 8px; }
 .note { font-size: 13px; padding: 6px 10px; border-left: 3px solid var(--warn); background: var(--bg); margin-top: 4px; }

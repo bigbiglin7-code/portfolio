@@ -72,8 +72,8 @@
       <label>讨论方式
         <select name="mode">
           <option value="host">主持：一个出方案，其他人提意见</option>
-          <option value="roundtable" disabled>圆桌：轮流发言（下一版）</option>
-          <option value="split" disabled>分工：各写一部分（下一版）</option>
+          <option value="roundtable">圆桌：大家轮流发言，主持人总结</option>
+          <option value="split">分工：主持人拆任务，各写一部分再合并</option>
         </select>
       </label>
       <label>任务<textarea name="task" rows="4" required></textarea></label>
@@ -83,11 +83,11 @@
         <div id="discuss-attach-list" class="attach-list"></div>
         <button type="button" id="btn-discuss-attach" class="btn small">📎 添加</button>
       </div>
-      <label>主持人<select name="host"></select></label>
+      <label><span id="discuss-host-label">主持人</span><select name="host"></select></label>
       <fieldset><legend>参与成员</legend><div id="discuss-members" class="checks"></div></fieldset>
-      <label>最多几轮<input type="number" name="rounds" min="1" max="5" value="3"></label>
+      <label><span id="discuss-rounds-label">最多几轮</span><input type="number" name="rounds" min="1" max="5" value="3"></label>
       <label class="inline"><input type="checkbox" name="writeBack" checked> 结束后把「任务 + 最终方案」发给每个软件本体参与者一条，让它记住</label>
-      <p class="hint">软件本体按它的「讨论时改用」参加：选「用它自己」就用你自己的登录 / 订阅，每一步开一次性会话（不进你和它的对话）；选了 API 就由 API 代答。用它自己时，它能用自己的工具（读文件、skill、MCP）查资料，附件每一步都带上。每轮：成员评审 → 全员同意就结束，否则主持人修改。到最大轮数后主持人出最终版，并列出仍有分歧的点。</p>
+      <p class="hint">软件本体按它的「讨论时改用」参加：选「用它自己」就用你自己的登录 / 订阅，每一步开一次性会话（不进你和它的对话）；选了 API 就由 API 代答。用它自己时，它能用自己的工具（读文件、skill、MCP）查资料，附件每一步都带上。<span id="discuss-mode-hint"></span></p>
       <div class="dlg-btns">
         <button value="cancel" class="btn ghost" formnovalidate>取消</button>
         <button value="ok" class="btn primary">开始</button>

@@ -457,20 +457,24 @@
     }
   }
 
-  const KIND = { draft: '初稿', critique: '评审', revise: '修改', final: '最终版' };
+  const KIND = {
+    draft: '初稿', critique: '评审', revise: '修改', final: '最终版',
+    speak: '发言', summary: '总结', plan: '拆分任务', part: '写分到的部分', merge: '合并',
+  };
   const DSTATUS = { running: '进行中', done: '已完成', stopped: '已停止', error: '出错', interrupted: '被中断' };
 
   function discussionHtml(d) {
     const host = agentName(d.hostId);
     const steps = d.steps.map((s) => {
-      const verdict = s.kind === 'critique' && s.status === 'done'
+      const verdict = (s.kind === 'critique' || (s.kind === 'speak' && s.round > 1)) && s.status === 'done'
         ? (s.verdict === 'agree' ? '<span class="badge good">同意</span>' : s.verdict === 'object' ? '<span class="badge warn">有意见</span>' : '<span class="badge">未表态</span>')
         : '';
       const state = s.status === 'running' ? '<span class="thinking inline"><span></span><span></span><span></span></span>'
         : s.status === 'error' ? '<span class="badge bad">出错</span>'
         : s.status === 'cancelled' ? '<span class="badge">已取消</span>' : '';
-      const content = s.status === 'error' ? `<div class="error">${esc(s.error)}</div>` : s.text ? `<div class="md">${md(s.text)}</div>` : '';
-      const label = s.round === 0 ? '开场' : `第 ${s.round} 轮`;
+      const assigned = s.part ? `<div class="step-part">分到：${esc(s.part)}</div>` : '';
+      const content = assigned + (s.status === 'error' ? `<div class="error">${esc(s.error)}</div>` : s.text ? `<div class="md">${md(s.text)}</div>` : '');
+      const label = s.kind === 'summary' ? '收尾' : s.round === 0 ? (d.mode === 'split' ? '分工' : '开场') : `第 ${s.round} 轮`;
       const via = s.via ? `<small class="muted">（${esc(agentName(s.via))} 代答）</small>` : '';
       return `
         <details class="step" data-sid="${s.id}" ${S.open.has(s.id) ? 'open' : ''}>
@@ -510,7 +514,7 @@
     return `
       <article class="discussion ${d.status}" id="i-${d.id}">
         <header>
-          <div class="disc-title">🗣 讨论 <span class="badge">${DSTATUS[d.status] ?? d.status}</span>
+          <div class="disc-title">🗣 ${MODE_NAME[d.mode] ?? '讨论'} <span class="badge">${DSTATUS[d.status] ?? d.status}</span>
             ${d.status === 'running' ? `<span class="muted">第 ${d.round}/${d.maxRounds} 轮</span>` : ''}
             <span class="meta">${esc(fmtCost(d.costUsd) ? `合计 ${fmtCost(d.costUsd)}` : '')}</span></div>
           <div class="disc-sub">主持：<span class="dot" style="--c:${agentColor(d.hostId)}"></span>${esc(host)}　成员：${members}</div>
@@ -623,6 +627,29 @@
 
   // ================= 发起讨论 =================
 
+  const MODE_INFO = {
+    host: {
+      host: '主持人', rounds: '最多几轮',
+      hint: '流程：主持人出初稿 → 成员评审 → 全员同意就结束，否则主持人修改。到最大轮数后主持人出最终版，并列出仍有分歧的点。',
+    },
+    roundtable: {
+      host: '主持人（第一个发言，最后总结）', rounds: '最多几轮',
+      hint: '流程：主持人先说，成员按顺序一个接一个发言，每人都看得到前面所有人说的。第 2 轮起每人先表态，一轮里全员同意就停；最后主持人总结出最终方案。一个接一个发言，比主持模式慢。',
+    },
+    split: {
+      host: '主持人（拆任务、合并）', rounds: '合并后最多评审几轮',
+      hint: '流程：主持人把任务拆开、按「擅长什么」分给成员（自己也可以分一部分）→ 大家同时写自己那部分 → 主持人合并成一份 → 再像主持模式一样评审、修改。',
+    },
+  };
+  const MODE_NAME = { host: '主持讨论', roundtable: '圆桌', split: '分工' };
+
+  function renderModeInfo() {
+    const info = MODE_INFO[$('#form-discuss').mode.value] ?? MODE_INFO.host;
+    $('#discuss-host-label').textContent = info.host;
+    $('#discuss-rounds-label').textContent = info.rounds;
+    $('#discuss-mode-hint').textContent = info.hint;
+  }
+
   function openDiscussDialog({ task = '', memberIds = null, fromGroupId = null } = {}) {
     const dlg = $('#dlg-discuss');
     const form = $('#form-discuss');
@@ -642,6 +669,8 @@
     $('#discuss-members').innerHTML = '';
     renderMembers();
     form.host.onchange = renderMembers;
+    form.mode.onchange = renderModeInfo;
+    renderModeInfo();
     dlg.dataset.fromGroup = fromGroupId ?? '';
     // 从并排对比升级：原消息的附件自动带上
     const groupFiles = fromGroupId ? S.conv?.items.find((i) => i.id === fromGroupId)?.files ?? [] : [];
@@ -663,6 +692,7 @@
       const r = await api('POST', '/api/discussions', {
         convId: S.conv?.id,
         task: form.task.value,
+        mode: form.mode.value,
         hostId: form.host.value,
         participantIds,
         maxRounds: Number(form.rounds.value),
