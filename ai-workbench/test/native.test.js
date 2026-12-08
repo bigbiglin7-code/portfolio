@@ -325,6 +325,32 @@ test('WhatsApp：只发用户写的那一条，回复进对话；侧栏能看到
   assert.equal(toJid('+86 138-0000-0000'), '8613800000000@s.whatsapp.net');
   assert.equal(extractText({ extendedTextMessage: { text: '你好' } }), '你好');
   assert.equal(extractText({ botInvokeMessage: { message: { conversation: '机器人' } } }), '机器人');
+
+  // 工作台不等了之后 Muse 才发的正文：接在那条回答后面；同一条边写边改就整段替换
+  const jid = toJid('+86 138-0000-0000');
+  const late = (m) => fakeWa.emit('stray', { chat: jid, fromMe: false, ts: Date.now(), ...m });
+  late({ id: 'L1', text: '查完了：第一' });
+  late({ id: 'L1', text: '查完了：第一、第二' });
+  let c2 = await conv(s.convId);
+  assert.equal(c2.items.filter((i) => i.type === 'reply').length, 1);
+  assert.equal(c2.items.find((i) => i.type === 'reply').text, 'Muse 收到：今天练什么\n\n查完了：第一、第二');
+  // 你在手机上直接发的 → 新的一条（标「在手机上发的」），它的回复挂在下面
+  late({ id: 'P1', fromMe: true, text: '不用温泉' });
+  late({ id: 'P1', fromMe: true, text: '不用温泉' });
+  late({ id: 'L2', text: '好，重新排' });
+  c2 = await conv(s.convId);
+  const phone = c2.items.filter((i) => i.type === 'user').at(-1);
+  assert.equal(phone.text, '不用温泉');
+  assert.equal(phone.fromPhone, true);
+  assert.equal(c2.items.filter((i) => i.type === 'user').length, 2, '同一条只记一次');
+  const r2 = c2.items.findLast((i) => i.type === 'reply');
+  assert.equal(r2.parentId, phone.id);
+  assert.equal(r2.text, '好，重新排');
+  // 最近一次是讨论在用它：讨论步骤已经结束，晚到的不往聊天对话里塞
+  srv.orch.waLast.set(muse.id, 'discussion');
+  late({ id: 'L3', text: '讨论里晚到的' });
+  assert.ok(!(await conv(s.convId)).items.some((i) => i.text?.includes('讨论里晚到的')));
+  srv.orch.waLast.set(muse.id, 'chat');
 });
 
 test('附件：上传、下载、发给软件本体（给路径）和 API（转成内容块）', async () => {
@@ -557,8 +583,11 @@ test('WhatsApp 桥接：Muse 边写边改的回复合成一条，发完等到最
       end() { setImmediate(() => wa.proc?.emit('exit', 0)); },
     },
   });
+  const strays = [];
+  wa.on('stray', (m) => strays.push(m.text));
   const t0 = Date.now();
   const reply = await wa.ask('muse', '你好', { quietMs: 60000 });
+  assert.deepEqual(strays, [], '有人在等的时候不算没人等');
   assert.equal(reply, '你好呀');
   assert.ok(Date.now() - t0 < 10000, '最终稿到了就不用等 quietMs');
   assert.deepEqual(cmds.map((c) => [c.cmd, c.to, c.text]), [['send', MUSE_JID, '你好']]);
@@ -576,6 +605,7 @@ test('WhatsApp 桥接：Muse 边写边改的回复合成一条，发完等到最
   // 普通的「编辑消息」：替换原来那条
   await wa.handleBridgeEvent({ type: 'message', chat: MUSE_JID, id: 'E1', ts: 3000, message: { protocolMessage: { key: { ID: 'B1' }, editedMessage: { conversation: '你好！' } } } });
   assert.equal(wa.history('muse').at(-1).text, '你好！');
+  assert.deepEqual(strays, ['你好！'], '没人在等时收到的交给工作台');
 
   await wa.handleBridgeEvent({ type: 'logged_out', reason: 'x' });
   assert.equal(wa.linked(), false);

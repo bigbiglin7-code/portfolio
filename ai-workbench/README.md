@@ -70,6 +70,7 @@
 - **Antigravity**：`agy` 命令行的历史和 Antigravity App 是分开的。要看、要续 App 里的对话，在设置页用模板「Antigravity App 的历史」加一个 agent（`agy acp --app-data-dir antigravity`）。**用之前先关掉 Antigravity App**，两边同时写可能冲突。侧栏里 App 的对话按项目分组。工作台新建的对话会归到 App 的「CLI Project」（agy 不支持新建时选项目）；想放进某个项目，就先在 App 里那个项目下建好对话，再到工作台「接着聊」，项目不会变。它也能参加讨论（用它自己，不走 API）：讨论过程不进 App，只有结论写回 App 里的对话，所以讨论前也要关掉 App。
 - **Claude**：对话在 `~/.claude/projects` 里，终端里 `claude --resume` 能接上。想在手机或 Claude App 里接着聊：点对话顶栏（或历史预览里）的 **在 Claude App 里接着聊**，电脑上会开一个 Claude Code 窗口，这个会话就出现在 Claude App 的 **Code 标签**里。窗口开着时工作台暂停往这个会话里发，聊完关掉窗口就行。需要 claude.ai 的订阅账号登录 Claude Code。
 - **Muse**：对话就在你和 Muse 的 WhatsApp 聊天里，手机上也看得到。注意：用程序登录 WhatsApp 违反它的条款，有封号风险，尽量少发。
+  - 工作台等 Muse 安静几秒（设置里「对方停几秒算说完」，默认 8 秒）就当它说完了。Muse 常先回一句「我去查一下」，过一两分钟才发正文：这种晚到的消息会接在那条回答后面。你在手机上直接跟 Muse 聊的，也会同步进最近一个跟 Muse 聊的工作台对话（标「📱 在手机上发的」）。讨论里用到 Muse 之后晚到的不会塞进去。
 
 ### WhatsApp 桥接程序
 

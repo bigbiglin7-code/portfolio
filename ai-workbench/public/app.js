@@ -384,7 +384,7 @@
         <div class="user-msg" id="i-${item.id}">
           ${item.files?.length ? `<div class="user-files">${item.files.map(fileLink).join('')}</div>` : ''}
           ${item.text ? `<div class="bubble">${esc(item.text).replace(/\n/g, '<br>')}</div>` : ''}
-          <div class="targets">→ ${item.targets.map((t) => `<span class="dot" style="--c:${agentColor(t)}"></span>${esc(agentName(t))}`).join('　')}</div>
+          <div class="targets">${item.fromPhone ? '📱 在手机上发的 ' : ''}→ ${item.targets.map((t) => `<span class="dot" style="--c:${agentColor(t)}"></span>${esc(agentName(t))}`).join('　')}</div>
         </div>
         <div class="replies" id="rs-${item.id}"></div>
         <div class="group-actions" id="ga-${item.id}"></div>`;

@@ -50,6 +50,11 @@ export function createServer({ dataDir = DATA_DIR, whatsapp } = {}) {
   const watchWhatsApp = () => { for (const a of agents.all()) if (a.type === 'whatsapp') wa.watch(toJid(a.config.to)); };
   watchWhatsApp();
   wa.on?.('state', (state) => events.broadcast({ type: 'whatsapp', state }));
+  // 没人在等的 WhatsApp 消息（晚到的回复、你在手机上发的）放进最近跟它聊的对话
+  wa.on?.('stray', (m) => {
+    const agent = agents.all().find((a) => a.type === 'whatsapp' && a.enabled && toJid(a.config.to) === m.chat);
+    if (agent) orch.addIncoming(agent, m);
+  });
 
   const broadcastAgents = () => { watchWhatsApp(); events.broadcast({ type: 'agents', agents: agents.publicList() }); };
 

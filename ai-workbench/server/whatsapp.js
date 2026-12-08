@@ -298,6 +298,9 @@ export class WhatsAppLink extends EventEmitter {
     const botDone = ev.botEdit === 'last' || ev.botEdit === 'full';
     if (ev.botEdit !== 'inner') this.#log(rec); // 中间的草稿不记，记开头和最终稿
     this.emit('message', { ...rec, bot: !!ev.botEdit, botDone });
+    // 没有人在等这个聊天的回复：比如 Muse 先回一句「我去查一下」，过一两分钟才发正文；
+    // 或者你在手机上直接跟它聊。交给工作台放进最近跟它聊的那个对话
+    if (!this.#active.get(ev.chat)) this.emit('stray', { ...rec, bot: !!ev.botEdit, botDone });
   }
 
   #log(rec) {
@@ -345,6 +348,7 @@ export class WhatsAppLink extends EventEmitter {
   // 发一条，然后等对方说完：机器人发出最终稿就算完，其他人 quietMs 内没有新消息就算说完
   // 同一个聊天一次只问一条（比如讨论里的 Muse 和你手动发给 Muse 的同时进来），不然回复会串
   #queues = new Map();
+  #active = new Map(); // jid -> 正在等回复的提问数
   ask(to, text, opts = {}) {
     const jid = toJid(to);
     if (!jid) return Promise.reject(new Error('没填 WhatsApp 号码'));
@@ -365,6 +369,8 @@ export class WhatsAppLink extends EventEmitter {
     const parts = new Map();
     let timer;
     let cleanup;
+    let done = false;
+    this.#active.set(jid, (this.#active.get(jid) ?? 0) + 1);
     const result = new Promise((resolve, reject) => {
       const finish = () => { cleanup(); resolve([...parts.values()].join('\n\n').trim()); };
       const onMsg = (rec) => {
@@ -375,6 +381,10 @@ export class WhatsAppLink extends EventEmitter {
       };
       const onAbort = () => { cleanup(); reject(signal.reason ?? new Error('已取消')); };
       cleanup = () => {
+        if (done) return;
+        done = true;
+        const n = (this.#active.get(jid) ?? 1) - 1;
+        if (n > 0) this.#active.set(jid, n); else this.#active.delete(jid);
         clearTimeout(timer);
         this.off('message', onMsg);
         signal?.removeEventListener('abort', onAbort);

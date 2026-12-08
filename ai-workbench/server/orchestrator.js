@@ -15,6 +15,7 @@ export class Orchestrator {
     this.convs = new Map();
     this.running = new Map(); // itemId -> { ctrl, stopped }
     this.busy = new Set(); // `${convId}|${agentId}`：软件本体的同一个会话不能同时写两条
+    this.waLast = new Map(); // WhatsApp agent 最近一次是被谁问的：'chat' 或 'discussion'
     for (const conv of store.loadConversations()) {
       if (markInterrupted(conv)) store.saveConversation(conv);
       this.convs.set(conv.id, conv);
@@ -216,6 +217,7 @@ export class Orchestrator {
 
     const ctx = { ctrl: new AbortController(), stopped: false };
     this.running.set(item.id, ctx);
+    if (agent.type === 'whatsapp') this.waLast.set(agent.id, 'chat');
     const job = native
       ? this.#nativeTurn(conv, agent, userItem.text, ctx.ctrl.signal, userItem.files)
       : this.call(agent, P.chatSystem(agent), [...history, userMsg(userItem)], ctx.ctrl.signal);
@@ -226,6 +228,41 @@ export class Orchestrator {
         this.running.delete(item.id);
         if (this.convs.has(conv.id)) this.#persist(conv, item);
       });
+  }
+
+  // WhatsApp 里没人在等的消息（Muse 晚到的正文、你在手机上直接发的）：放进最近跟它聊的工作台对话。
+  // 它的消息接在那一问的回答后面（同一条消息边写边改就整段替换）；你在手机上发的成一条新消息
+  addIncoming(agent, m) {
+    if (!m?.text || this.waLast.get(agent.id) === 'discussion') return;
+    let conv = null;
+    let ask = null;
+    for (const c of this.convs.values()) {
+      const u = c.items.findLast((i) => i.type === 'user' && i.targets?.includes(agent.id));
+      if (u && (!ask || u.ts > ask.ts)) { conv = c; ask = u; }
+    }
+    if (!conv) return;
+    if (m.fromMe) {
+      let u = conv.items.find((i) => i.type === 'user' && i.waId === m.id);
+      if (u) return;
+      u = { id: newId('u'), type: 'user', text: m.text, targets: [agent.id], ts: m.ts || Date.now(), waId: m.id, fromPhone: true };
+      conv.items.push(u);
+      return this.#persist(conv, u);
+    }
+    let r = conv.items.find((i) => i.type === 'reply' && i.waParts?.some((p) => p.id === m.id))
+      ?? conv.items.findLast((i) => i.type === 'reply' && i.parentId === ask.id && i.agentId === agent.id);
+    if (r?.status === 'pending') return;
+    if (!r) {
+      r = { id: newId('r'), type: 'reply', parentId: ask.id, agentId: agent.id, status: 'done', text: '', ts: m.ts || Date.now() };
+      conv.items.push(r);
+    }
+    if (!r.waParts) Object.assign(r, { waBase: r.status === 'done' ? r.text ?? '' : '', waParts: [] });
+    const part = r.waParts.find((p) => p.id === m.id);
+    if (part) part.text = m.text;
+    else r.waParts.push({ id: m.id, text: m.text });
+    // 之前等超时了、后来才回的：算回答成功
+    if (r.status === 'error') { r.status = 'done'; delete r.error; }
+    r.text = [r.waBase, ...r.waParts.map((p) => p.text)].filter(Boolean).join('\n\n');
+    this.#persist(conv, r);
   }
 
   // ---------- 原生历史：接着聊 ----------
@@ -395,6 +432,7 @@ export class Orchestrator {
       try {
         // 本体自己参加讨论：每一步一次性会话（Claude Code 还不存盘）
         const self = runner === agent && this.#isNative(agent);
+        if (runner.type === 'whatsapp') this.waLast.set(runner.id, 'discussion');
         const oneOff = self ? { oneOff: true } : undefined;
         // 本体能用自己的工具（读文件、skill、MCP）：提示里说一声，免得它只凭印象答
         if (self && runner.type !== 'whatsapp') system = [system, P.TOOLS_HINT].filter(Boolean).join('\n\n');
@@ -532,6 +570,7 @@ export class Orchestrator {
         Object.assign(m, { status: 'skipped', error: '它正在回答这个对话里的别的消息，没发' });
         return touch();
       }
+      if (a.type === 'whatsapp') this.waLast.set(a.id, 'discussion');
       try {
         const r = await this.#nativeTurn(conv, a, prompt);
         Object.assign(m, { status: 'done', text: r.text.slice(0, 200), costUsd: r.costUsd });
